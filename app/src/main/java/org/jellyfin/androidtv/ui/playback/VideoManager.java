@@ -155,6 +155,7 @@ public class VideoManager {
         if (assHandler != null) {
             assHandler.init(mExoPlayer);
             mExoPlayerView.getSubtitleView().addView(new AssSubtitleView(mActivity, assHandler));
+            keepAssSurfaceSize(assHandler);
         }
 
         if (userPreferences.get(UserPreferences.Companion.getSubtitlesInLetterbox())) {
@@ -221,6 +222,30 @@ public class VideoManager {
             @Override
             public void onTracksChanged(Tracks tracks) {
                 Timber.d("Tracks changed");
+            }
+        });
+    }
+
+    /**
+     * The size of the video is unknown to the player when it uses the surface of {@link FilmLights}, which hides ASS subtitles. The view still
+     * has the right size.
+     */
+    private void keepAssSurfaceSize(AssHandler assHandler) {
+        View surfaceView = mExoPlayerView.getVideoSurfaceView();
+        if (surfaceView == null) return;
+
+        Runnable update = () -> {
+            if (mExoPlayer == null || mExoPlayer.getSurfaceSize().getWidth() != C.LENGTH_UNSET) return;
+            if (surfaceView.getWidth() <= 0 || surfaceView.getHeight() <= 0) return;
+            assHandler.onSurfaceSizeChanged(surfaceView.getWidth(), surfaceView.getHeight());
+        };
+
+        surfaceView.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> update.run());
+        // Added after the listener of the handler, so this size is used last
+        mExoPlayer.addListener(new Player.Listener() {
+            @Override
+            public void onSurfaceSizeChanged(int width, int height) {
+                update.run();
             }
         });
     }
