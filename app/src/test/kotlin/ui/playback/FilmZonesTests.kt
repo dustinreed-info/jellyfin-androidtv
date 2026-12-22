@@ -55,17 +55,31 @@ class FilmZonesTests : FunSpec({
 	test("Black stays black and white stays neutral") {
 		val zones = FilmZones(3840, 2160)
 		zones.colors(zones.picture({ _, _ -> 16 })).all { it == 0 } shouldBe true
-		// 143 is about 203 nits, ordinary white in HDR films
+		// 143 is about 203 nits, white in many HDR films
 		val white = zones.colors(zones.picture({ _, _ -> 143 }))[0]
-		(white and 255) shouldBeInRange 180..200
+		(white and 255) shouldBeInRange 235..248
 		(white shr 16 and 255) - (white and 255) shouldBeInRange -1..1
 		(white shr 8 and 255) - (white and 255) shouldBeInRange -1..1
+	}
+
+	test("HDR films light the lamps like ordinary films and only bright parts are compressed") {
+		val zones = FilmZones(3840, 2160)
+		fun signal(luma: Int) = zones.colors(zones.picture({ _, _ -> luma }))[0] and 255
+		// 1, 10 and 31 nits: 255 * (nits / 100) ^ (1 / 2.4)
+		signal(49) shouldBeInRange 35..39
+		signal(82) shouldBeInRange 96..100
+		signal(103) shouldBeInRange 154..160
+		// 100 nits, then 1000 nits and more
+		signal(127) shouldBeInRange 214..222
+		signal(181) shouldBeInRange 254..255
+		signal(235) shouldBe 255
+		(16..234).all { signal(it) <= signal(it + 1) } shouldBe true
 	}
 
 	test("Colors keep their place and their hue") {
 		val zones = FilmZones(3840, 2160)
 		val corner = zones.colors(zones.picture({ row, x -> if (row < 4 && x < 30) 143 else 16 }))
-		(corner[0] and 255) shouldBeInRange 180..200
+		(corner[0] and 255) shouldBeInRange 235..248
 		corner[1] shouldBe 0
 		corner[FilmZones.WIDTH] shouldBe 0
 		val red = zones.colors(zones.picture({ _, _ -> 90 }, u = 110, v = 180))[0]
