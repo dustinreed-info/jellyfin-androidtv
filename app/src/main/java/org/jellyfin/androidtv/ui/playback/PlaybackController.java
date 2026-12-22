@@ -636,7 +636,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
         mCurrentOptions.setAudioStreamIndex(null); // reset audio stream index to allow auto selection on new item
 
-        mStartPosition = position;
+        // The position of live TV is the time since the start of the program, while the stream starts at the current time
+        mStartPosition = isLiveTv ? 0 : position;
         mCurrentStreamInfo = response;
         mCurrentOptions.setMediaSourceId(response.getMediaSource().getId());
 
@@ -685,7 +686,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
         if (mVideoManager != null) {
             mVideoManager.setSubtitleDelay(subtitleDelayStore.getValue().get(item.getId()));
-            mVideoManager.setMediaStreamInfo(api.getValue(), response, position);
+            mVideoManager.setMediaStreamInfo(api.getValue(), response, mStartPosition);
         }
 
         PlaybackControllerHelperKt.applyMediaSegments(this, item, () -> {

@@ -21,6 +21,7 @@ import org.jellyfin.androidtv.preference.UserSettingPreferences
 import org.jellyfin.androidtv.preference.constant.RefreshRateSwitchingBehavior
 import org.jellyfin.androidtv.preference.constant.ZoomMode
 import org.jellyfin.androidtv.ui.InteractionTrackerViewModel
+import org.jellyfin.androidtv.ui.livetv.TvManager
 import org.jellyfin.androidtv.util.Utils
 import org.jellyfin.androidtv.util.apiclient.ReportingHelper
 import org.jellyfin.androidtv.util.apiclient.Response
@@ -40,7 +41,7 @@ import org.koin.dsl.module
 import java.util.UUID
 
 class PlaybackControllerTests : FunSpec({
-	class Fixture {
+	class Fixture(itemType: BaseItemKind = BaseItemKind.MOVIE) {
 		/** Callbacks posted with a delay, run manually. */
 		val posted = mutableListOf<Runnable>()
 		val requests = mutableListOf<VideoOptions>()
@@ -81,7 +82,7 @@ class PlaybackControllerTests : FunSpec({
 			mockk<BaseItemDto>(relaxed = true) {
 				every { id } returns UUID.randomUUID()
 				every { seriesId } returns null
-				every { type } returns BaseItemKind.MOVIE
+				every { type } returns itemType
 				every { mediaSources } returns listOf(source)
 				every { mediaStreams } returns streams
 				every { runTimeTicks } returns 10_000_000_000L
@@ -102,6 +103,9 @@ class PlaybackControllerTests : FunSpec({
 			mockkStatic("org.jellyfin.androidtv.ui.playback.PlaybackControllerHelperKt")
 			every { any<PlaybackController>().applyMediaSegments(any(), any()) } answers { thirdArg<() -> Unit>().invoke() }
 			every { any<PlaybackController>().setSubtitleIndex(any(), any()) } returns Unit
+			every { any<PlaybackController>().getLiveTvChannel(any(), any()) } returns Unit
+			mockkStatic(TvManager::class)
+			every { TvManager.setLastLiveTvChannel(any()) } returns Unit
 
 			startKoin {
 				modules(module {
@@ -168,6 +172,17 @@ class PlaybackControllerTests : FunSpec({
 
 			verify { player.setMediaStreamInfo(any(), any(), 100_000L) }
 			posted.toList().forEach { it.run() }
+			verify(exactly = 0) { player.seekTo(any()) }
+		}
+	}
+
+	test("Live TV does not start at the time since the start of the program") {
+		with(Fixture(BaseItemKind.TV_CHANNEL)) {
+			every { player.currentPosition } returns 0L
+			start(100_000L)
+
+			posted.toList().forEach { it.run() }
+			verify { player.setMediaStreamInfo(any(), any(), 0L) }
 			verify(exactly = 0) { player.seekTo(any()) }
 		}
 	}
