@@ -520,7 +520,11 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         internalOptions.setMediaSources(item.getMediaSources());
         internalOptions.setAlwaysBurnInSubtitleWhenTranscoding(userPreferences.getValue().get(UserPreferences.Companion.getSubtitlesBurnDuringTranscode()));
         if (playbackRetries > 0 || (isLiveTv && !directStreamLiveTv)) internalOptions.setEnableDirectPlay(false);
-        if (playbackRetries > 1) internalOptions.setEnableDirectStream(false);
+        if (playbackRetries > 1) {
+            // Copying the original video or audio already failed, so let the server encode both
+            internalOptions.setEnableDirectStream(false);
+            internalOptions.setAllowStreamCopy(false);
+        }
         MediaSourceInfo currentMediaSource = getCurrentMediaSource();
         // Stream indexes are only valid for the item they came from
         if (mCurrentOptions != null && item.getId().equals(mCurrentOptions.getItemId())) {
