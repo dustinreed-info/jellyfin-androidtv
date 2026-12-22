@@ -65,6 +65,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     private Lazy<PlaybackManager> playbackManager = inject(PlaybackManager.class);
     private Lazy<UserPreferences> userPreferences = inject(UserPreferences.class);
     private Lazy<VideoQueueManager> videoQueueManager = inject(VideoQueueManager.class);
+    private Lazy<SubtitleDelayStore> subtitleDelayStore = inject(SubtitleDelayStore.class);
     private Lazy<ApiClient> api = inject(ApiClient.class);
     private Lazy<DataRefreshService> dataRefreshService = inject(DataRefreshService.class);
     private Lazy<ReportingHelper> reportingHelper = inject(ReportingHelper.class);
@@ -677,6 +678,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         if (mFragment != null) mFragment.updateDisplay();
 
         if (mVideoManager != null) {
+            mVideoManager.setSubtitleDelay(subtitleDelayStore.getValue().get(item.getId()));
             mVideoManager.setMediaStreamInfo(api.getValue(), response);
         }
 
@@ -728,6 +730,24 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             currIndex = mVideoManager.getExoPlayerTrack(MediaStreamType.AUDIO, getCurrentlyPlayingItem().getMediaStreams());
         }
         return currIndex;
+    }
+
+    /** Subtitles that are part of the video can't be delayed. */
+    public boolean canDelaySubtitles() {
+        return hasInitializedVideoManager() && !burningSubs && getSubtitleStreamIndex() != -1;
+    }
+
+    /** The subtitle delay in milliseconds, positive to show subtitles later. */
+    public int getSubtitleDelay() {
+        return hasInitializedVideoManager() ? mVideoManager.getSubtitleDelay() : 0;
+    }
+
+    public void setSubtitleDelay(int milliseconds) {
+        BaseItemDto item = getCurrentlyPlayingItem();
+        if (!hasInitializedVideoManager() || item == null) return;
+
+        mVideoManager.setSubtitleDelay(milliseconds);
+        subtitleDelayStore.getValue().set(item.getId(), mVideoManager.getSubtitleDelay());
     }
 
     private Integer bestGuessAudioTrack(MediaSourceInfo info) {

@@ -26,6 +26,11 @@ class SystemPreferences(context: Context) : SharedPreferenceStore(
 		 */
 		val liveTvPrevChannel = stringPreference("sys_pref_prev_tv_channel", "")
 
+		/**
+		 * Stores the subtitle delay per video, managed by [org.jellyfin.androidtv.ui.playback.SubtitleDelayStore].
+		 */
+		val subtitleDelays = stringPreference("sys_pref_subtitle_delays", "")
+
 		// Live TV - Guide Filters
 		/**
 		 * Stores whether the kids filter is active in the channel guide or not

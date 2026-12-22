@@ -89,6 +89,7 @@ public class VideoManager {
     private LetterboxSubtitleOverlay letterboxSubtitles;
     private View.OnLayoutChangeListener subtitleSafetyListener;
     private Handler mHandler = new Handler();
+    private final SubtitleDelay subtitleDelay = new SubtitleDelay();
 
     private long mMetaDuration = -1;
     private long lastExoPlayerPosition = -1;
@@ -263,9 +264,9 @@ public class VideoManager {
             DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(dataSourceFactory, assExtractorsFactory);
             mediaSourceFactory.setSubtitleParserFactory(assSubtitleParserFactory);
             exoPlayerBuilder.setMediaSourceFactory(mediaSourceFactory);
-            exoPlayerBuilder.setRenderersFactory(new AssRenderersFactory(assHandler, defaultRendererFactory));
+            exoPlayerBuilder.setRenderersFactory(new DelayedSubtitleRenderersFactory(new AssRenderersFactory(assHandler, defaultRendererFactory), subtitleDelay));
         } else {
-            exoPlayerBuilder.setRenderersFactory(defaultRendererFactory);
+            exoPlayerBuilder.setRenderersFactory(new DelayedSubtitleRenderersFactory(defaultRendererFactory, subtitleDelay));
             exoPlayerBuilder.setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory));
         }
 
@@ -313,6 +314,14 @@ public class VideoManager {
                 mExoPlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FILL);
                 break;
         }
+    }
+
+    public int getSubtitleDelay() {
+        return subtitleDelay.getMilliseconds();
+    }
+
+    public void setSubtitleDelay(int milliseconds) {
+        subtitleDelay.setMilliseconds(milliseconds);
     }
 
     public void setMetaDuration(long duration) {
