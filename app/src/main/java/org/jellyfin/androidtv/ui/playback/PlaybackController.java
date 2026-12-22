@@ -59,6 +59,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     private final static long PROGRESS_REPORTING_INTERVAL = TimeUtils.secondsToMillis(3);
     // Frequency to report paused state
     private static final long PROGRESS_REPORTING_PAUSE_INTERVAL = TimeUtils.secondsToMillis(15);
+    // Difference in milliseconds between the requested and actual start position to ignore
+    private static final long START_POSITION_TOLERANCE = 1000;
     // Includes the 1000/1001 difference between fractional and integer display rates.
     private static final double REFRESH_RATE_TOLERANCE = 0.0011;
 
@@ -683,7 +685,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
         if (mVideoManager != null) {
             mVideoManager.setSubtitleDelay(subtitleDelayStore.getValue().get(item.getId()));
-            mVideoManager.setMediaStreamInfo(api.getValue(), response);
+            mVideoManager.setMediaStreamInfo(api.getValue(), response, position);
         }
 
         PlaybackControllerHelperKt.applyMediaSegments(this, item, () -> {
@@ -1037,7 +1039,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
                     updateBurningSubs(response);
 
                     if (mVideoManager != null) {
-                        mVideoManager.setMediaStreamInfo(api.getValue(), response);
+                        // The stream itself starts at the requested position
+                        mVideoManager.setMediaStreamInfo(api.getValue(), response, 0);
                         mVideoManager.start();
                     }
                 }
@@ -1313,7 +1316,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         refreshCurrentPosition();
         if (isPlaying()) {
             if (!spinnerOff) {
-                if (mStartPosition > 0) {
+                // The player starts at the requested position, only seek when that did not work
+                if (mStartPosition - mVideoManager.getCurrentPosition() > START_POSITION_TOLERANCE) {
                     initialSeek(mStartPosition);
                     mStartPosition = 0;
                 } else {
