@@ -83,6 +83,10 @@ class DelayedSubtitleRenderersFactory(
 		override fun render(positionUs: Long, elapsedRealtimeUs: Long) {
 			super.render(delay.apply(positionUs), elapsedRealtimeUs)
 		}
+
+		// The player only tells a TextRenderer when the video ends, so this one would keep the last frame on screen until all subtitles
+		// are shown. The video is never waiting for subtitles that are ready.
+		override fun isEnded() = super.isEnded() || super.isReady()
 	}
 }
 

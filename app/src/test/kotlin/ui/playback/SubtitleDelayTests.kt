@@ -37,6 +37,26 @@ class SubtitleDelayTests : FunSpec({
 		verify { text.render(10_500_000L, 3L) }
 	}
 
+	test("Subtitles after the end don't keep the video from ending") {
+		val text = mockk<Renderer>(relaxed = true) {
+			every { trackType } returns C.TRACK_TYPE_TEXT
+			every { isEnded } returns false
+			every { isReady } returns true
+		}
+		val factory = mockk<RenderersFactory> {
+			every { createRenderers(any(), any(), any(), any(), any()) } returns arrayOf(text)
+		}
+		val renderer = DelayedSubtitleRenderersFactory(factory, SubtitleDelay())
+			.createRenderers(mockk(), mockk(), mockk(), mockk(), mockk())
+			.single()
+
+		renderer.isEnded shouldBe true
+
+		// Subtitles that are still loading
+		every { text.isReady } returns false
+		renderer.isEnded shouldBe false
+	}
+
 	test("The delay is limited") {
 		val delay = SubtitleDelay()
 		delay.milliseconds = Int.MAX_VALUE
