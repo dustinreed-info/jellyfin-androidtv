@@ -123,7 +123,10 @@ fun PlaybackController.setSubtitleIndex(index: Int, force: Boolean = false) {
 					}
 				} else {
 					// The server does not send a reliable index in all cases, so calculate it manually
-					val localIndex = mediaSource.mediaStreams.orEmpty()
+					val textGroups = mVideoManager.mExoPlayer.currentTracks.groups
+						.filter { it.type == C.TRACK_TYPE_TEXT }
+						.filterNot { it.length == 1 && it.getTrackFormat(0).id?.contains(":JF_EXTERNAL:") == true }
+					val candidates = mediaSource.mediaStreams.orEmpty()
 						.filter { it.type == MediaStreamType.SUBTITLE }
 						.filter {
 							if (stream.deliveryMethod == SubtitleDeliveryMethod.EMBED) {
@@ -134,18 +137,18 @@ fun PlaybackController.setSubtitleIndex(index: Int, force: Boolean = false) {
 								it.deliveryMethod == SubtitleDeliveryMethod.EMBED || it.deliveryMethod == SubtitleDeliveryMethod.HLS
 							}
 						}
-						.indexOf(stream)
-						.takeIf { it != -1 }
+					val localIndex = matchSubtitleTrack(
+						candidates.map { it.language },
+						candidates.indexOf(stream),
+						textGroups.map { it.getTrackFormat(0).language },
+					)
 
 					if (localIndex == null) {
 						Timber.w("Failed to find local subtitle index")
 						return setSubtitleIndex(-1)
 					}
 
-					mVideoManager.mExoPlayer.currentTracks.groups
-						.filter { it.type == C.TRACK_TYPE_TEXT }
-						.filterNot { it.length == 1 && it.getTrackFormat(0).id?.endsWith(":JF_EXTERNAL:$index") == true }
-						.getOrNull(localIndex)
+					textGroups.getOrNull(localIndex)
 				}?.mediaTrackGroup
 
 				if (group == null) {
