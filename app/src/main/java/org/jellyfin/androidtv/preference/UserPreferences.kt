@@ -299,9 +299,9 @@ class UserPreferences(context: Context) : SharedPreferenceStore(
 		var playerZoomMode = enumPreference("player_zoom_mode", ZoomMode.FIT)
 
 		/**
-		 * Enable libass.
+		 * Enable libass. When disabled the server has to transcode the video to show ASS/SSA subtitles.
 		 */
-		var assDirectPlay = booleanPreference("libass_enabled", false)
+		var assDirectPlay = booleanPreference("libass_enabled", true)
 
 		/**
 		 * Always burn in subtitles when transcoding.

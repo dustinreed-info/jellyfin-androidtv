@@ -74,6 +74,9 @@ import timber.log.Timber;
 
 @OptIn(markerClass = UnstableApi.class)
 public class VideoManager {
+    /** Rendering ASS subtitles in 4K is too slow for most devices and hardly looks different. */
+    private static final int ASS_MAX_RENDER_PIXELS = 1920 * 1080;
+
     private ZoomMode mZoomMode;
     private Activity mActivity;
     private Equalizer mEqualizer;
@@ -102,7 +105,11 @@ public class VideoManager {
         nightModeEnabled = userPreferences.get(UserPreferences.Companion.getAudioNightMode());
 
         boolean assDirectPlay = userPreferences.get(UserPreferences.Companion.getAssDirectPlay());
-        AssHandler assHandler = assDirectPlay ? new AssHandler(AssRenderType.OVERLAY_OPEN_GL, new AssHandlerConfig()) : null;
+        AssHandlerConfig assDefaults = new AssHandlerConfig();
+        AssHandler assHandler = assDirectPlay ? new AssHandler(
+                AssRenderType.OVERLAY_OPEN_GL,
+                new AssHandlerConfig(assDefaults.getGlyphSize(), assDefaults.getCacheSize(), ASS_MAX_RENDER_PIXELS)
+        ) : null;
 
         mExoPlayer = configureExoplayerBuilder(activity, assHandler).build();
 
