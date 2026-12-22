@@ -44,6 +44,7 @@ import org.jellyfin.playback.core.support.PlaySupportReport
 import org.jellyfin.playback.core.timedevent.TimedEvent
 import org.jellyfin.playback.core.ui.PlayerSubtitleView
 import org.jellyfin.playback.core.ui.PlayerSurfaceView
+import org.jellyfin.playback.media3.exoplayer.support.FirstVariantTrackSelectionFactory
 import org.jellyfin.playback.media3.exoplayer.support.getPlaySupportReport
 import org.jellyfin.playback.media3.exoplayer.support.toFormats
 import timber.log.Timber
@@ -122,7 +123,7 @@ class ExoPlayerBackend(
 		ExoPlayer.Builder(context)
 			.setLoadControl(loadControl)
 			.setRenderersFactory(renderersFactory)
-			.setTrackSelector(DefaultTrackSelector(context).apply {
+			.setTrackSelector(DefaultTrackSelector(context, FirstVariantTrackSelectionFactory()).apply {
 				setParameters(buildUponParameters().apply {
 					setAudioOffloadPreferences(
 						TrackSelectionParameters.AudioOffloadPreferences.DEFAULT.buildUpon().apply {
