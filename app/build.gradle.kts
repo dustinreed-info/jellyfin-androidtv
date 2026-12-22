@@ -94,7 +94,23 @@ android {
 
 			buildConfigField("boolean", "DEVELOPMENT", (defaultConfig.versionCode!! < 100).toString())
 		}
+
+		// Replaces an installed debug version (same application id and key), but as fast as the release version
+		create("optimized") {
+			initWith(getByName("release"))
+			matchingFallbacks += "release"
+			proguardFile("proguard-optimized.pro")
+			applicationIdSuffix = ".debug"
+			signingConfig = signingConfigs.getByName("debug")
+
+			resValue("string", "app_id", namespace + applicationIdSuffix)
+			resValue("string", "app_search_suggest_authority", "${namespace + applicationIdSuffix}.content")
+			resValue("string", "app_search_suggest_intent_data", "content://${namespace + applicationIdSuffix}.content/intent")
+			resValue("string", "app_name", "@string/app_name_debug")
+		}
 	}
+
+	sourceSets.getByName("optimized").res.directories.add("src/debug/res")
 
 	lint {
 		lintConfig = file("$rootDir/android-lint.xml")
