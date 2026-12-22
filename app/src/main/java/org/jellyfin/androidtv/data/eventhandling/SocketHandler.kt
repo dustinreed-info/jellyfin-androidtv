@@ -200,7 +200,9 @@ class SocketHandler(
 				val playbackController = playbackControllerContainer.playbackController
 				when (message.data?.command) {
 					PlaystateCommand.STOP -> playbackController?.endPlayback(true)
-					PlaystateCommand.PAUSE, PlaystateCommand.UNPAUSE, PlaystateCommand.PLAY_PAUSE -> playbackController?.playPause()
+					PlaystateCommand.PAUSE -> playbackController?.setPaused(true)
+					PlaystateCommand.UNPAUSE -> playbackController?.setPaused(false)
+					PlaystateCommand.PLAY_PAUSE -> playbackController?.playPause()
 					PlaystateCommand.NEXT_TRACK -> playbackController?.next()
 					PlaystateCommand.PREVIOUS_TRACK -> playbackController?.prev()
 					PlaystateCommand.SEEK -> playbackController?.seek(

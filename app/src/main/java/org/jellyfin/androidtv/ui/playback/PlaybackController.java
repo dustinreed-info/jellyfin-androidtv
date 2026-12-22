@@ -883,6 +883,13 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     }
 
+    /**
+     * Pause or resume playback, does nothing when that is already the case.
+     */
+    public void setPaused(boolean paused) {
+        if (paused == (mPlaybackState == PlaybackState.PLAYING)) playPause();
+    }
+
     public void playPause() {
         switch (mPlaybackState) {
             case PLAYING:
