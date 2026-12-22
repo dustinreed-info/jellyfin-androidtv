@@ -930,6 +930,9 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     }
 
     private void clearPlaybackSessionOptions() {
+        // A skip that is still waiting must not be used for the next video
+        mHandler.removeCallbacks(skipRunnable);
+        currentSkipPos = 0;
         mDefaultAudioIndex = -1;
         mSeekPosition = -1;
         finishedInitialSeek = false;
@@ -1071,10 +1074,11 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     private long currentSkipPos = 0;
     private final Runnable skipRunnable = () -> {
-        if (!(isPlaying() || isPaused())) return; // in case we completed since this was requested
-
-        seek(currentSkipPos);
+        long position = currentSkipPos;
         currentSkipPos = 0;
+
+        // Don't use isPlaying() as that is false while buffering, stop() removes this callback when playback ended
+        if (mPlaybackState == PlaybackState.PLAYING || mPlaybackState == PlaybackState.PAUSED) seek(position);
     };
 
     private void skip(int msec) {
