@@ -89,6 +89,7 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 	private var currentRow: ListRow? = null
 	private var justLoaded = true
 	private var itemRowAdapters = emptyList<ItemRowAdapter>()
+	private var refreshPending = false
 
 	// Special rows
 	private val notificationsRow by lazy { NotificationsHomeFragmentRow(lifecycleScope, notificationsRepository) }
@@ -184,9 +185,11 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 					api.webSocket.subscribe<LibraryChangedMessage>(),
 				)
 					// The server can send a lot of messages in a short time, refresh once for all messages received while waiting
+					.onEach { refreshPending = true }
 					.conflate()
 					.onEach {
 						delay(REFRESH_MESSAGE_DELAY)
+						refreshPending = false
 						refreshRows(force = true, delayed = false)
 					}
 					.launchIn(this)
@@ -215,7 +218,9 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 		if (!justLoaded) {
 			//Re-retrieve anything that needs it but delay slightly so we don't take away gui landing
 			refreshCurrentItem()
-			refreshRows()
+			// Messages are lost when leaving the screen before they are handled
+			refreshRows(force = refreshPending)
+			refreshPending = false
 		} else {
 			justLoaded = false
 		}
