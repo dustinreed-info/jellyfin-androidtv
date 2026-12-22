@@ -15,6 +15,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,12 +97,13 @@ class CardPresenter(
 	}
 
 	private inner class CardViewHolder(composeView: ComposeView) : ViewHolder(composeView) {
-		private val _item = MutableStateFlow<BaseRowItem?>(null)
+		// Different items can be equal, compare by reference to always show the bound item
+		private val _item = mutableStateOf<BaseRowItem?>(null, referentialEqualityPolicy())
 		private val _focused = MutableStateFlow(false)
 
 		init {
 			composeView.setContent {
-				val item by _item.collectAsState()
+				val item by _item
 				val focused by _focused.collectAsState()
 
 				CardViewHolderContent(
@@ -123,7 +126,7 @@ class CardPresenter(
 		}
 
 		fun unbind() {
-			_item.value = null
+			// Keep the item, updating the composition for the next item is a lot faster than creating a new one
 			_focused.value = false
 		}
 	}
@@ -276,6 +279,12 @@ private fun BaseRowItem.getDisplayConfig(imageType: ImageType, uniformAspect: Bo
 	)
 }
 
+/** Key for [remember] that compares by reference, as different items can be equal. */
+private class ItemKey(private val item: BaseRowItem?) {
+	override fun equals(other: Any?) = other is ItemKey && other.item === item
+	override fun hashCode() = System.identityHashCode(item)
+}
+
 @Composable
 @Stable
 private fun CardViewHolderContent(
@@ -289,9 +298,10 @@ private fun CardViewHolderContent(
 	val context = LocalContext.current
 	val localDensity = LocalDensity.current
 
-	val title = remember(item, context) { item?.getCardName(context) }
-	val subtitle = remember(item, context) { item?.getSubText(context) }
-	val displayConfig = remember(item, imageType, uniformAspect) { item?.getDisplayConfig(imageType, uniformAspect) }
+	val itemKey = ItemKey(item)
+	val title = remember(itemKey, context) { item?.getCardName(context) }
+	val subtitle = remember(itemKey, context) { item?.getSubText(context) }
+	val displayConfig = remember(itemKey, imageType, uniformAspect) { item?.getDisplayConfig(imageType, uniformAspect) }
 	if (item == null || displayConfig == null) return
 
 	val image = displayConfig.image

@@ -39,12 +39,15 @@ fun AsyncImage(
 		factory = { context ->
 			AsyncImageView(context).also { view ->
 				view.adjustViewBounds = true
-				view.scaleType = scaleType ?: ImageView.ScaleType.FIT_CENTER
 			}
 		},
 		update = { view ->
+			view.scaleType = scaleType ?: ImageView.ScaleType.FIT_CENTER
+
 			val compositionState = AsyncImageState(url, blurHash)
 			if (state != compositionState) {
+				// Don't show the previous image while loading
+				if (state != null) view.clear()
 				state = compositionState
 
 				view.load(
