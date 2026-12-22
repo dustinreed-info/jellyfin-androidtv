@@ -58,7 +58,6 @@ import org.jellyfin.sdk.api.client.ApiClient;
 import org.jellyfin.sdk.model.api.MediaStream;
 import org.jellyfin.sdk.model.api.MediaStreamType;
 import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod;
-import org.jellyfin.sdk.model.api.VideoRange;
 import org.koin.java.KoinJavaComponent;
 
 import java.util.ArrayList;
@@ -494,8 +493,8 @@ public class VideoManager {
                 for (MediaStream stream : streamInfo.getMediaSource().getMediaStreams()) {
                     if (stream.getType() == MediaStreamType.VIDEO && video == null) video = stream;
                 }
-                boolean hdr = video != null && video.getVideoRange() == VideoRange.HDR && video.getWidth() != null && video.getHeight() != null;
-                filmLights.prepare(hdr, hdr ? video.getWidth() : 0, hdr ? video.getHeight() : 0);
+                boolean known = video != null && video.getWidth() != null && video.getHeight() != null;
+                filmLights.prepare(known ? video.getCodec() : null, known ? video.getWidth() : 0, known ? video.getHeight() : 0);
             }
 
             mExoPlayer.setMediaItem(mediaItem, startPosition > 0 ? startPosition : C.TIME_UNSET);

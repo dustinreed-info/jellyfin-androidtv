@@ -1,11 +1,30 @@
 package org.jellyfin.androidtv.ui.playback;
 
 /**
- * Turns the reduced picture that Amlogic decoders keep inside each 4K HDR buffer into 32 x 18 SDR colors.
- * The picture is a quarter of the film in each direction: 8 bit, limited range, BT.2020 with the PQ curve,
+ * Turns the reduced picture that Amlogic decoders keep inside each HEVC, VP9 and AV1 buffer into 32 x 18 SDR colors.
+ * The picture is a quarter of the film in each direction: 8 bit, limited range, with the colors of the film,
  * all luma rows followed by rows of alternating U and V. PQ and BT.2020 follow ITU-R BT.2100.
  */
-final class HdrZones {
+final class FilmZones {
+    /** How the film stores its colors. HLG is made to look right as ordinary video, so it needs no curve of its own. */
+    enum Colors {
+        BT601(0.299f, 0.114f, false),
+        BT709(0.2126f, 0.0722f, false),
+        BT2020(0.2627f, 0.0593f, false),
+        PQ(0.2627f, 0.0593f, true);
+
+        final float redV, greenU, greenV, blueU;
+        final boolean pq;
+
+        Colors(float kr, float kb, boolean pq) {
+            redV = 2 * (1 - kr);
+            blueU = 2 * (1 - kb);
+            greenU = -blueU * kb / (1 - kr - kb);
+            greenV = -redV * kr / (1 - kr - kb);
+            this.pq = pq;
+        }
+    }
+
     static final int WIDTH = 32;
     static final int HEIGHT = 18;
     static final int COUNT = WIDTH * HEIGHT;
@@ -34,10 +53,14 @@ final class HdrZones {
     /** Where the needed rows start: first luma, then the matching chroma rows. */
     final int[] offsets = new int[ROWS * 2];
 
-    HdrZones(int filmWidth, int filmHeight) {
+    static boolean fits(int filmWidth, int filmHeight) {
+        return filmWidth / 4 >= WIDTH * SAMPLES && filmHeight / 4 >= ROWS;
+    }
+
+    FilmZones(int filmWidth, int filmHeight) {
+        if (!fits(filmWidth, filmHeight)) throw new IllegalArgumentException("Picture too small");
         width = filmWidth / 4;
         height = filmHeight / 4;
-        if (width < WIDTH * SAMPLES || height < ROWS) throw new IllegalArgumentException("Picture too small");
         int stride = align(width);
         for (int row = 0; row < ROWS; row++) {
             int y = (2 * row + 1) * height / (2 * ROWS);
@@ -58,7 +81,7 @@ final class HdrZones {
         return (value + 63) / 64 * 64;
     }
 
-    void reduce(byte[] rows, int[] colors) {
+    void reduce(byte[] rows, Colors film, int[] colors) {
         if (rows.length < byteCount() || colors.length != COUNT) throw new IllegalArgumentException();
         int stride = rowLength();
         for (int zone = 0; zone < COUNT; zone++) {
@@ -72,9 +95,18 @@ final class HdrZones {
                     float y = ((rows[row * stride + x] & 255) - 16) / 219f;
                     float u = ((rows[chroma] & 255) - 128) / 224f;
                     float v = ((rows[chroma + 1] & 255) - 128) / 224f;
-                    float red = linear(y + 1.4746f * v);
-                    float green = linear(y - 0.16455f * u - 0.57135f * v);
-                    float blue = linear(y + 1.8814f * u);
+                    float red = y + film.redV * v;
+                    float green = y + film.greenU * u + film.greenV * v;
+                    float blue = y + film.blueU * u;
+                    if (!film.pq) {
+                        r += display(red);
+                        g += display(green);
+                        b += display(blue);
+                        continue;
+                    }
+                    red = linear(red);
+                    green = linear(green);
+                    blue = linear(blue);
                     // Scale all three by the brightest one, so bright colors keep their hue.
                     float scale = compress(Math.max(red, Math.max(green, blue)));
                     // Average display values, like the lights app does for ordinary video.
@@ -86,6 +118,10 @@ final class HdrZones {
             int n = SAMPLES * SAMPLES;
             colors[zone] = r / n << 16 | g / n << 8 | b / n;
         }
+    }
+
+    private static int display(float signal) {
+        return Math.max(0, Math.min(255, Math.round(signal * 255)));
     }
 
     private static float linear(float signal) {

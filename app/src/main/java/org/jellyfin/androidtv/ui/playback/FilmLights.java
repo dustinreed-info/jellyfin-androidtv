@@ -29,6 +29,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.Player;
 
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -36,7 +37,7 @@ import info.dustinreed.ambilight.IPlayerZones;
 import timber.log.Timber;
 
 /**
- * Lets the Ambilight app follow HDR films, which Android hides from screen sharing on Amlogic players.
+ * Lets the Ambilight app follow HEVC, VP9 and AV1 films, which Amlogic players hide from screen sharing.
  * The decoder hands its pictures to this class. Each one is shown unchanged and a few rows of the
  * reduced copy inside the same buffer become the light colors, so there is no second stream.
  */
@@ -51,6 +52,15 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
     private static final long WATCH_MS = 1000;
     private static final long STUCK_MS = 2500;
     private static final int MAX_RENEWALS = 3;
+    /** Jellyfin's names for the formats whose pictures screen sharing cannot see. */
+    private static final Set<String> HIDDEN_CODECS = Set.of("hevc", "vp9", "av1");
+
+    /**
+     * Amlogic decoders still report the old values, which are not in {@link DataSpace}.
+     * https://android.googlesource.com/platform/system/core/+/refs/heads/main/libsystem/include/system/graphics-base-v1.0.h
+     */
+    private static final int LEGACY_BT601_625 = 0x102;
+    private static final int LEGACY_BT601_525 = 0x103;
 
     private static native int copyRows(HardwareBuffer buffer, int[] offsets, int length, byte[] out);
 
@@ -63,13 +73,14 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
     private final Handler show;
     private final Handler read;
     private final AtomicBoolean reading = new AtomicBoolean();
-    private final int[] colors = new int[HdrZones.COUNT];
+    private final int[] colors = new int[FilmZones.COUNT];
     private volatile IPlayerZones output;
     private volatile ImageReader reader;
     private volatile boolean starved;
     private volatile long arrivedAt;
     private int renewals;
-    private HdrZones zones;
+    private FilmZones zones;
+    private int zonesWidth, zonesHeight;
     private byte[] rows;
     private int filmWidth, filmHeight;
     private boolean filled;
@@ -115,9 +126,9 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         read = new Handler(readThread.getLooper());
     }
 
-    /** Takes over the picture for a 4K HDR film and gives it back to the normal surface for everything else. */
-    void prepare(boolean hdr, int width, int height) {
-        if (hdr && width > 1920) start(width, height);
+    /** Takes over the picture of a film that screen sharing cannot see and gives it back to the normal surface for everything else. */
+    void prepare(String codec, int width, int height) {
+        if (codec != null && HIDDEN_CODECS.contains(codec) && FilmZones.fits(width, height)) start(width, height);
         else stop();
     }
 
@@ -138,8 +149,7 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         renewals = 0;
         ImageReader next = open();
         read.post(() -> {
-            zones = new HdrZones(width, height);
-            rows = new byte[zones.byteCount()];
+            zones = null;
             filled = false;
         });
         view.getHolder().addCallback(this);
@@ -316,9 +326,8 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
             image.close();
             resume(from);
         };
-        // The server may send a smaller picture than the original file.
-        boolean original = buffer.getWidth() >= filmWidth && buffer.getHeight() >= filmHeight;
-        source = original ? new Rect(0, 0, filmWidth, filmHeight) : image.getCropRect();
+        // The buffers are larger than the picture, and the server may send a smaller picture than the original file.
+        source = image.getCropRect();
         try (SurfaceControl.Transaction change = new SurfaceControl.Transaction()) {
             change.setBuffer(layer, buffer, null, fence -> {
                 fence.awaitForever();
@@ -330,10 +339,11 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
             change.apply();
         }
         shown++;
-        boolean readable = DataSpace.getTransfer(image.getDataSpace()) == DataSpace.TRANSFER_ST2084 && original;
-        if (!readable || !reading.compareAndSet(false, true) || !read.post(() -> {
+        int width = source.width(), height = source.height();
+        FilmZones.Colors film = colors(image.getDataSpace());
+        if (!FilmZones.fits(width, height) || !reading.compareAndSet(false, true) || !read.post(() -> {
             try {
-                colors(buffer);
+                colors(buffer, width, height, film);
             } finally {
                 reading.set(false);
                 done.run();
@@ -341,16 +351,32 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         })) done.run();
     }
 
-    private void colors(HardwareBuffer buffer) {
-        if (zones == null) return;
+    private static FilmZones.Colors colors(int space) {
+        if (DataSpace.getTransfer(space) == DataSpace.TRANSFER_ST2084) return FilmZones.Colors.PQ;
+        int standard = DataSpace.getStandard(space);
+        if (standard == DataSpace.STANDARD_BT2020) return FilmZones.Colors.BT2020;
+        boolean old = space == LEGACY_BT601_625 || space == LEGACY_BT601_525
+                || standard == DataSpace.STANDARD_BT601_625 || standard == DataSpace.STANDARD_BT601_525;
+        return old ? FilmZones.Colors.BT601 : FilmZones.Colors.BT709;
+    }
+
+    private void colors(HardwareBuffer buffer, int width, int height, FilmZones.Colors film) {
+        if (reader == null) return;
         long start = System.nanoTime();
+        if (zones == null || zonesWidth != width || zonesHeight != height) {
+            zones = new FilmZones(width, height);
+            rows = new byte[zones.byteCount()];
+            zonesWidth = width;
+            zonesHeight = height;
+        }
         int size = copyRows(buffer, zones.offsets, zones.rowLength(), rows);
-        if (size < 0) {
+        // H.264 from a converting server is stored in full size. Screen sharing can see that.
+        if (size != buffer.getWidth() * buffer.getHeight() * 3 / 32) {
             if (failed++ == 0) Timber.w("Reading film colors failed with %d", size);
             return;
         }
-        zones.reduce(rows, colors);
-        if (reads++ == 0) Timber.i("First film colors, picture memory %d bytes", size);
+        zones.reduce(rows, film, colors);
+        if (reads++ == 0) Timber.i("First film colors, %dx%d %s, picture memory %d bytes", width, height, film, size);
         readTotal += System.nanoTime() - start;
         filled = true;
         send();
