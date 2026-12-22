@@ -88,6 +88,7 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 	private var currentItem: BaseRowItem? = null
 	private var currentRow: ListRow? = null
 	private var justLoaded = true
+	private var itemRowAdapters = emptyList<ItemRowAdapter>()
 
 	// Special rows
 	private val notificationsRow by lazy { NotificationsHomeFragmentRow(lifecycleScope, notificationsRepository) }
@@ -150,6 +151,11 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 						if (previousRow != null) itemAdapter.setSiblingRow(previousRow)
 					}
 				}
+
+				// Empty rows are removed, remember all rows to add them again when they get items
+				val rowOrder = rowsAdapter.toList()
+				itemRowAdapters = rowOrder.mapNotNull { row -> (row as? ListRow)?.adapter as? ItemRowAdapter }
+				itemRowAdapters.forEach { itemRowAdapter -> itemRowAdapter.setRowOrder(rowOrder) }
 			}
 		}
 
@@ -227,13 +233,12 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 	}
 
 	private fun refreshRows(force: Boolean = false, delayed: Boolean = true) {
-		lifecycleScope.launch(Dispatchers.IO) {
+		lifecycleScope.launch {
 			if (delayed) delay(1.5.seconds)
 
-			repeat(adapter.size()) { i ->
-				val rowAdapter = (adapter[i] as? ListRow)?.adapter as? ItemRowAdapter
-				if (force) rowAdapter?.Retrieve()
-				else rowAdapter?.ReRetrieveIfNeeded()
+			for (rowAdapter in itemRowAdapters) {
+				if (force) rowAdapter.Retrieve()
+				else rowAdapter.ReRetrieveIfNeeded()
 			}
 		}
 	}

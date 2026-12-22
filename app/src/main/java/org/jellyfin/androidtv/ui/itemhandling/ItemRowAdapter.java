@@ -8,6 +8,7 @@ import androidx.annotation.Nullable;
 import androidx.leanback.widget.ArrayObjectAdapter;
 import androidx.leanback.widget.HeaderItem;
 import androidx.leanback.widget.ListRow;
+import androidx.leanback.widget.ObjectAdapter;
 import androidx.leanback.widget.Presenter;
 import androidx.leanback.widget.PresenterSelector;
 import androidx.leanback.widget.Row;
@@ -52,9 +53,12 @@ import org.koin.java.KoinJavaComponent;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 import kotlin.Lazy;
 import timber.log.Timber;
+import kotlin.collections.CollectionsKt;
+import kotlinx.coroutines.Job;
 
 public class ItemRowAdapter extends MutableObjectAdapter<Object> {
     private GetItemsRequest mQuery;
@@ -89,6 +93,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
     private MutableObjectAdapter<Row> mParent;
     private ListRow mRow;
     private Row siblingRow;
+    private List<Row> rowOrder;
     private int chunkSize = 0;
 
     private int itemsLoaded = 0;
@@ -97,6 +102,8 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
 
     private final Object currentlyRetrievingSemaphore = new Object();
     private boolean currentlyRetrieving = false;
+    private Job retrieveJob;
+    private boolean queryChanged = false;
 
     private boolean preferParentThumb = false;
     private boolean staticHeight = false;
@@ -135,6 +142,29 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
 
     public void setSiblingRow(Row row) {
         siblingRow = row;
+    }
+
+    /**
+     * Set all rows of the parent in the order they are shown. Without this the row can't be added again after it was removed for being empty.
+     */
+    public void setRowOrder(List<Row> rowOrder) {
+        this.rowOrder = rowOrder;
+    }
+
+    protected @Nullable Job getRetrieveJob() {
+        return retrieveJob;
+    }
+
+    protected void setRetrieveJob(@Nullable Job retrieveJob) {
+        this.retrieveJob = retrieveJob;
+    }
+
+    protected boolean isQueryChanged() {
+        return queryChanged;
+    }
+
+    protected void setQueryChanged(boolean queryChanged) {
+        this.queryChanged = queryChanged;
     }
 
     public void setReRetrieveTriggers(ChangeTriggerType[] reRetrieveTriggers) {
@@ -366,6 +396,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
 
     public void setSortBy(BrowseGridFragment.SortOption option) {
         if (!option.value.equals(mSortBy) || !option.order.equals(sortOrder)) {
+            queryChanged = true;
             mSortBy = option.value;
             sortOrder = option.order;
             switch (queryType) {
@@ -398,6 +429,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
     }
 
     public void setFilters(FilterOptions filters) {
+        queryChanged = true;
         mFilters = filters;
         switch (queryType) {
             case Artists:
@@ -424,6 +456,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
     }
 
     public void setStartLetter(String value) {
+        queryChanged = true;
         switch (queryType) {
             case Artists:
                 if (value != null && value.equals("#")) {
@@ -460,15 +493,42 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
             mParent.remove(siblingRow);
         }
 
+        if (mRow == null || mParent.indexOf(mRow) == -1) return;
+
         if (mParent.size() == 1) {
             // we will be removing the last row - show something and prevent the framework from crashing
             // because there is nowhere for focus to land
             ArrayObjectAdapter emptyRow = new ArrayObjectAdapter(new TextItemPresenter());
             emptyRow.add(context.getString(R.string.lbl_no_items));
-            mParent.add(new ListRow(new HeaderItem(context.getString(R.string.lbl_empty)), emptyRow));
+            mParent.add(new EmptyRow(new HeaderItem(context.getString(R.string.lbl_empty)), emptyRow));
         }
 
         mParent.remove(mRow);
+    }
+
+    /**
+     * Add the row to the parent again if it was removed for being empty.
+     */
+    protected void restoreRow() {
+        if (mParent == null || mRow == null || rowOrder == null || mParent.indexOf(mRow) != -1) return;
+
+        if (siblingRow != null && mParent.indexOf(siblingRow) == -1) addRowInOrder(siblingRow);
+        addRowInOrder(mRow);
+
+        for (int i = mParent.size() - 1; i >= 0; i--) {
+            if (mParent.get(i) instanceof EmptyRow) mParent.removeAt(i, 1);
+        }
+    }
+
+    private void addRowInOrder(Row row) {
+        mParent.add(ItemRowAdapterHelperKt.findInsertIndex(CollectionsKt.toList(mParent), rowOrder, row), row);
+    }
+
+    /** Shown when all other rows are removed. */
+    private static final class EmptyRow extends ListRow {
+        private EmptyRow(HeaderItem header, ObjectAdapter adapter) {
+            super(header, adapter);
+        }
     }
 
     public void loadMoreItemsIfNeeded(int pos) {
@@ -498,6 +558,8 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
             return;
         }
 
+        // Items can be removed after loading
+        int startIndex = Math.min(itemsLoaded, size());
         switch (queryType) {
             case LiveTvChannel:
                 if (mTvChannelQuery == null) {
@@ -505,7 +567,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
                 }
                 notifyRetrieveStarted();
 
-                ItemRowAdapterHelperKt.retrieveLiveTvChannels(this, api.getValue(), mTvChannelQuery, itemsLoaded, chunkSize);
+                ItemRowAdapterHelperKt.retrieveLiveTvChannels(this, api.getValue(), mTvChannelQuery, startIndex, chunkSize);
                 break;
 
             case Artists:
@@ -514,7 +576,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
                 }
                 notifyRetrieveStarted();
 
-                ItemRowAdapterHelperKt.retrieveArtists(this, api.getValue(), mArtistsQuery, itemsLoaded, chunkSize);
+                ItemRowAdapterHelperKt.retrieveArtists(this, api.getValue(), mArtistsQuery, startIndex, chunkSize);
                 break;
 
             case AlbumArtists:
@@ -523,7 +585,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
                 }
                 notifyRetrieveStarted();
 
-                ItemRowAdapterHelperKt.retrieveAlbumArtists(this, api.getValue(), mAlbumArtistsQuery, itemsLoaded, chunkSize);
+                ItemRowAdapterHelperKt.retrieveAlbumArtists(this, api.getValue(), mAlbumArtistsQuery, startIndex, chunkSize);
                 break;
 
             default:
@@ -532,7 +594,7 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
                 }
                 notifyRetrieveStarted();
 
-                ItemRowAdapterHelperKt.retrieveItems(this, api.getValue(), mQuery, itemsLoaded, chunkSize);
+                ItemRowAdapterHelperKt.retrieveItems(this, api.getValue(), mQuery, startIndex, chunkSize);
                 break;
         }
     }
@@ -711,6 +773,8 @@ public class ItemRowAdapter extends MutableObjectAdapter<Object> {
     }
 
     protected void notifyRetrieveFinished(@Nullable Exception exception) {
+        // A newer request is used instead
+        if (exception instanceof CancellationException) return;
         if (exception != null) Timber.w(exception, "Failed to retrieve items");
 
         setCurrentlyRetrieving(false);
