@@ -91,6 +91,7 @@ public final class LetterboxSubtitleOverlay extends FrameLayout {
 
         @Override
         public void onTracksChanged(@NonNull Tracks tracks) {
+            updateDetector();
             updatePlacement();
         }
 
@@ -154,7 +155,14 @@ public final class LetterboxSubtitleOverlay extends FrameLayout {
                                 : item.localConfiguration.uri.getPath();
                     }
                 }, this::updatePlacement) : null;
-        if (detector != null) detector.start();
+        updateDetector();
+    }
+
+    /** Copying video frames is expensive, so only look for bars when there are subtitles to move. */
+    private void updateDetector() {
+        if (detector == null) return;
+        if (selectedTextFormat() != null) detector.start();
+        else detector.stop();
     }
 
     /**
