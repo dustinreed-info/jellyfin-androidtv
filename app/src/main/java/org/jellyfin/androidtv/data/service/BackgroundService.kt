@@ -12,7 +12,9 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.auth.model.Server
 import org.jellyfin.androidtv.preference.UserPreferences
 import org.jellyfin.androidtv.preference.constant.BackdropBehavior
@@ -24,7 +26,6 @@ import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.imageApi
 import org.jellyfin.sdk.model.api.BaseItemDto
 import java.time.Instant
-import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -38,17 +39,18 @@ class BackgroundService(
 	companion object {
 		val SLIDESHOW_DURATION = 30.seconds
 		val TRANSITION_DURATION = 800.milliseconds
+
+		// Time to wait before loading, so scrolling through items doesn't load the backdrop of all of them
+		val LOAD_DELAY = 250.milliseconds
 	}
 
 	// Async
 	private val scope = MainScope()
-	private var loadBackgroundsJob: Job? = null
-	private var updateBackgroundTimerJob: Job? = null
-	private var lastBackgroundTimerUpdate = 0L
+	private var backgroundJob: Job? = null
+	private var lastUpdate = 0L
 
 	// Current background data
-	private var _backgrounds = emptyList<ImageBitmap>()
-	private var _currentIndex = 0
+	private var _backdropUrls = emptyList<String>()
 	private var _currentBackground = MutableStateFlow<ImageBitmap?>(null)
 	private var _blurBackground = MutableStateFlow(false)
 	private var _enabled = MutableStateFlow(true)
@@ -69,10 +71,11 @@ class BackgroundService(
 		// Enable blur for backdrops
 		_blurBackground.value = backdropBehavior == BackdropBehavior.BACKDROP_WITH_BLUR
 
-		// Get all backdrop urls
+		// Get all backdrop urls, there is no use in loading more pixels than the screen has
+		val screenWidth = context.resources.displayMetrics.run { maxOf(widthPixels, heightPixels) }
 		val backdropUrls = (baseItem.itemBackdropImages + baseItem.parentBackdropImages)
-			.map { it.getUrl(api) }
-			.toSet()
+			.map { it.getUrl(api, maxWidth = screenWidth) }
+			.distinct()
 
 		loadBackgrounds(backdropUrls)
 	}
@@ -96,75 +99,78 @@ class BackgroundService(
 		val api = jellyfin.createApi(baseUrl = server.address)
 		val splashscreenUrl = api.imageApi.getSplashscreenUrl()
 
-		loadBackgrounds(setOf(splashscreenUrl))
+		loadBackgrounds(listOf(splashscreenUrl))
 	}
 
-	private fun loadBackgrounds(backdropUrls: Set<String>) {
-		if (backdropUrls.isEmpty()) return clearBackgrounds()
-
+	private fun loadBackgrounds(backdropUrls: List<String>) {
 		// Re-enable backgrounds if disabled
 		_enabled.value = true
 
-		// Cancel current loading job
-		loadBackgroundsJob?.cancel()
-		loadBackgroundsJob = scope.launch(Dispatchers.IO) {
-			_backgrounds = backdropUrls.mapNotNull { url ->
-				imageLoader.execute(
-					request = ImageRequest.Builder(context).data(url).build()
-				).image?.toBitmap()?.asImageBitmap()
-			}
+		// Keep the current background when it doesn't change, like for episodes of the same series
+		if (backdropUrls == _backdropUrls) return
+		_backdropUrls = backdropUrls
 
-			// Go to first background
-			_currentIndex = 0
-			update()
+		backgroundJob?.cancel()
+		backgroundJob = scope.launch {
+			if (backdropUrls.isNotEmpty()) {
+				delay(LOAD_DELAY)
+				showBackgrounds(backdropUrls)
+			} else {
+				showBackground(null)
+			}
 		}
 	}
 
-	fun clearBackgrounds() {
-		loadBackgroundsJob?.cancel()
+	/**
+	 * Show all [backdropUrls] after each other. Images are loaded when needed as they use a lot of memory.
+	 */
+	private suspend fun showBackgrounds(backdropUrls: List<String>) {
+		val remainingUrls = backdropUrls.toMutableList()
+		var index = 0
 
-		// Re-enable backgrounds if disabled
-		_enabled.value = true
+		while (remainingUrls.isNotEmpty()) {
+			val background = loadBackground(remainingUrls[index])
 
-		if (_backgrounds.isEmpty()) return
+			if (background != null) {
+				showBackground(background)
+				if (remainingUrls.size == 1) return
 
-		_backgrounds = emptyList()
-		update()
+				index++
+				delay(SLIDESHOW_DURATION)
+				_enabled.first { enabled -> enabled }
+			} else {
+				remainingUrls.removeAt(index)
+			}
+
+			if (index >= remainingUrls.size) index = 0
+		}
+
+		// None of the images could be loaded, allow trying again
+		_backdropUrls = emptyList()
+		showBackground(null)
 	}
+
+	private suspend fun loadBackground(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+		imageLoader.execute(
+			request = ImageRequest.Builder(context).data(url).build()
+		).image?.toBitmap()?.asImageBitmap()
+	}
+
+	private suspend fun showBackground(background: ImageBitmap?) {
+		// Wait for the previous transition to finish
+		val transitionEnd = lastUpdate + TRANSITION_DURATION.inWholeMilliseconds
+		delay(transitionEnd - Instant.now().toEpochMilli())
+
+		lastUpdate = Instant.now().toEpochMilli()
+		_currentBackground.value = background
+	}
+
+	fun clearBackgrounds() = loadBackgrounds(emptyList())
 
 	/**
 	 * Disable the showing of backgrounds until any function manipulating the backgrounds is called.
 	 */
 	fun disable() {
 		_enabled.value = false
-	}
-
-	internal fun update() {
-		val now = Instant.now().toEpochMilli()
-		if (lastBackgroundTimerUpdate > now - TRANSITION_DURATION.inWholeMilliseconds)
-			return setTimer((lastBackgroundTimerUpdate - now).milliseconds + TRANSITION_DURATION, false)
-
-		lastBackgroundTimerUpdate = now
-
-		// Get next background to show
-		if (_currentIndex >= _backgrounds.size) _currentIndex = 0
-
-		// Set background
-		_currentBackground.value = _backgrounds.getOrNull(_currentIndex)
-
-		// Set timer for next background
-		if (_backgrounds.size > 1) setTimer()
-		else updateBackgroundTimerJob?.cancel()
-	}
-
-	private fun setTimer(updateDelay: Duration = SLIDESHOW_DURATION, increaseIndex: Boolean = true) {
-		updateBackgroundTimerJob?.cancel()
-		updateBackgroundTimerJob = scope.launch {
-			delay(updateDelay)
-
-			if (increaseIndex) _currentIndex++
-
-			update()
-		}
 	}
 }

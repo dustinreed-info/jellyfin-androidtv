@@ -11,6 +11,11 @@ import org.jellyfin.sdk.model.api.request.GetItemsRequest
 import org.koin.android.ext.android.inject
 
 class ByGenreFragment : BrowseFolderFragment() {
+	private companion object {
+		// All rows are loaded at once, more items are loaded when scrolling
+		const val CHUNK_SIZE = 20
+	}
+
 	private val apiClient by inject<ApiClient>()
 
 	override suspend fun setupQueries(rowLoader: RowLoader) {
@@ -32,9 +37,9 @@ class ByGenreFragment : BrowseFolderFragment() {
 				includeItemTypes = includeType?.let(BaseItemKind::fromNameOrNull)?.let(::setOf),
 				genres = setOf(genre.name.orEmpty()),
 				recursive = true,
-				fields = ItemRepository.itemFields,
+				fields = ItemRepository.browseFields,
 			)
-			rows.add(BrowseRowDef(genre.name, itemsRequest, 40))
+			rows.add(BrowseRowDef(genre.name, itemsRequest, CHUNK_SIZE))
 		}
 
 		rowLoader.loadRows(rows)

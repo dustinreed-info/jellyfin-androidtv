@@ -18,6 +18,7 @@ import coil3.request.crossfade
 import coil3.request.target
 import coil3.request.transformations
 import coil3.transform.CircleCropTransformation
+import coil3.util.CoilUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -55,6 +56,15 @@ class AsyncImageView @JvmOverloads constructor(
 	 * Shape the image to a circle and remove all corners.
 	 */
 	var circleCrop = styledAttributes.getBoolean(R.styleable.AsyncImageView_circleCrop, false)
+
+	/**
+	 * Remove the image and stop loading the current one.
+	 */
+	fun clear() {
+		loadJob?.cancel()
+		CoilUtils.dispose(this)
+		setImageDrawable(null)
+	}
 
 	/**
 	 * Load an image from the network using [url]. When the [url] is null or returns a bad response

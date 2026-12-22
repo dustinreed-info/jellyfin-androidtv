@@ -7,15 +7,22 @@ import androidx.leanback.widget.PlaybackSeekDataProvider
 import coil3.ImageLoader
 import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
-import coil3.request.Disposable
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.bitmapConfig
 import coil3.request.maxBitmapSize
-import coil3.request.transformations
 import coil3.size.Dimension
 import coil3.size.Size
 import coil3.toBitmap
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.R
-import org.jellyfin.androidtv.util.coil.SubsetTransformation
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.trickplayApi
 import org.jellyfin.sdk.api.client.util.AuthorizationHeaderBuilder
@@ -28,7 +35,16 @@ class CustomSeekProvider(
 	private val context: Context,
 	private val forwardTime: Long
 ) : PlaybackSeekDataProvider() {
-	private val imageRequests = mutableMapOf<Int, Disposable>()
+	private companion object {
+		// Thumbnails around the edge of a sheet use two of them
+		const val MAX_SHEETS = 2
+	}
+
+	private val scope by lazy { MainScope() }
+	private val imageRequests = mutableMapOf<Int, Job>()
+
+	// The server combines a lot of thumbnails in a single image. Decoding it takes long, so keep the most recently used ones
+	private val sheets = LinkedHashMap<String, Deferred<Bitmap?>>(MAX_SHEETS, 0.75f, true)
 	private var currentSeekPositions = LongArray(0)
 
 	private var cachedPlaceholderThumbnail: Bitmap? = null
@@ -69,8 +85,7 @@ class CustomSeekProvider(
 	override fun getThumbnail(index: Int, callback: ResultCallback) {
 		if (index >= currentSeekPositions.size) return
 
-		val currentRequest = imageRequests[index]
-		if (currentRequest?.isDisposed == false) currentRequest.dispose()
+		imageRequests.remove(index)?.cancel()
 
 		val item = videoPlayerAdapter.currentlyPlayingItem
 		val mediaSource = videoPlayerAdapter.currentMediaSource
@@ -101,41 +116,56 @@ class CustomSeekProvider(
 
 		val placeholderThumbnail = getPlaceholderThumbnail(trickPlayInfo.width, trickPlayInfo.height)
 
-		imageRequests[index] = imageLoader.enqueue(ImageRequest.Builder(context).apply {
-			data(url)
-			size(Size.ORIGINAL)
-			maxBitmapSize(Size(Dimension.Undefined, Dimension.Undefined))
-			httpHeaders(NetworkHeaders.Builder().apply {
-				set(
-					key = "Authorization",
-					value = AuthorizationHeaderBuilder.buildHeader(
-						api.clientInfo.name,
-						api.clientInfo.version,
-						api.deviceInfo.id,
-						api.deviceInfo.name,
-						api.accessToken
-					)
-				)
-			}.build())
+		imageRequests[index] = scope.launch {
+			callback.onThumbnailLoaded(placeholderThumbnail, index)
 
-			transformations(SubsetTransformation(offsetX, offsetY, trickPlayInfo.width, trickPlayInfo.height))
+			val sheet = getSheet(url) ?: return@launch
+			// The last sheet can be smaller
+			if (offsetX + trickPlayInfo.width > sheet.width || offsetY + trickPlayInfo.height > sheet.height) return@launch
 
-			target(
-				onStart = { _ -> callback.onThumbnailLoaded(placeholderThumbnail, index) },
-				onError = { _ -> callback.onThumbnailLoaded(placeholderThumbnail, index) },
-				onSuccess = { image ->
-					val bitmap = image.toBitmap()
-					callback.onThumbnailLoaded(bitmap, index)
-				}
-			)
-		}.build())
+			val thumbnail = withContext(Dispatchers.Default) {
+				Bitmap.createBitmap(sheet, offsetX, offsetY, trickPlayInfo.width, trickPlayInfo.height)
+			}
+			callback.onThumbnailLoaded(thumbnail, index)
+		}
 	}
 
+	private suspend fun getSheet(url: String): Bitmap? {
+		val sheet = sheets.getOrPut(url) { scope.async { loadSheet(url) } }
+		while (sheets.size > MAX_SHEETS) sheets.remove(sheets.keys.first())
+
+		val bitmap = sheet.await()
+		// Try again for the next thumbnail
+		if (bitmap == null) sheets.remove(url, sheet)
+		return bitmap
+	}
+
+	private suspend fun loadSheet(url: String): Bitmap? = imageLoader.execute(ImageRequest.Builder(context).apply {
+		data(url)
+		size(Size.ORIGINAL)
+		maxBitmapSize(Size(Dimension.Undefined, Dimension.Undefined))
+		// Uses half the memory and has no visible difference for small thumbnails
+		bitmapConfig(Bitmap.Config.RGB_565)
+		// Sheets are too large to keep in the shared cache
+		memoryCachePolicy(CachePolicy.DISABLED)
+		httpHeaders(NetworkHeaders.Builder().apply {
+			set(
+				key = "Authorization",
+				value = AuthorizationHeaderBuilder.buildHeader(
+					api.clientInfo.name,
+					api.clientInfo.version,
+					api.deviceInfo.id,
+					api.deviceInfo.name,
+					api.accessToken
+				)
+			)
+		}.build())
+	}.build()).image?.toBitmap()
+
 	override fun reset() {
-		for (request in imageRequests.values) {
-			if (!request.isDisposed) request.dispose()
-		}
+		scope.coroutineContext.cancelChildren()
 		imageRequests.clear()
+		sheets.clear()
 
 		currentSeekPositions = LongArray(0)
 	}

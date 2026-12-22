@@ -12,6 +12,7 @@ import org.jellyfin.androidtv.preference.constant.HdrOverrideMode
 import org.jellyfin.androidtv.util.profile.codec.isPassthroughAudioAvailable
 import org.jellyfin.sdk.model.ServerVersion
 import org.jellyfin.sdk.model.api.CodecType
+import org.jellyfin.sdk.model.api.DeviceProfile
 import org.jellyfin.sdk.model.api.DlnaProfileType
 import org.jellyfin.sdk.model.api.EncodingContext
 import org.jellyfin.sdk.model.api.MediaStreamProtocol
@@ -68,6 +69,17 @@ private val hlsFmp4AudioCodecs = arrayOf(
 	Codec.Audio.DTS,
 )
 
+private val doviRangeTypes = setOf(
+	VideoRangeType.DOVI,
+	VideoRangeType.DOVI_WITH_HDR10,
+	VideoRangeType.DOVI_WITH_HLG,
+	VideoRangeType.DOVI_WITH_SDR,
+	VideoRangeType.DOVI_WITH_EL,
+	VideoRangeType.DOVI_WITH_HDR10_PLUS,
+	VideoRangeType.DOVI_WITH_ELHDR10_PLUS,
+	VideoRangeType.DOVI_INVALID,
+)
+
 private fun UserPreferences.getMaxBitrate(): Int {
 	var maxBitrate = this[UserPreferences.maxBitrate].toFloatOrNull()
 
@@ -83,32 +95,40 @@ private fun UserPreferences.getHdrRangeTypesFor(mode: HdrOverrideMode): Set<Vide
 		.filter { this[it.preference] == mode }
 		.flatMapTo(mutableSetOf()) { it.videoRangeTypes }
 
-private fun UserPreferences.isBitstreamAudioEnabled(context: Context, format: BitstreamAudioFormat): Boolean =
-	when (this[format.preference]) {
-		BitstreamAudioMode.AUTO -> isPassthroughAudioAvailable(context, format.mimeType)
-		BitstreamAudioMode.ENABLE -> true
-		BitstreamAudioMode.DISABLE -> false
-	}
+private fun UserPreferences.isAudioCodecEnabled(
+	context: Context,
+	format: BitstreamAudioFormat,
+	mediaTest: MediaCodecCapabilitiesTest,
+): Boolean = when (this[format.preference]) {
+	BitstreamAudioMode.AUTO -> isPassthroughAudioAvailable(context, format.mimeType) || mediaTest.hasAudioDecoder(format.mimeType)
+	BitstreamAudioMode.ENABLE -> true
+	BitstreamAudioMode.DISABLE -> false
+}
 
 fun createDeviceProfile(
 	context: Context,
 	userPreferences: UserPreferences,
 	serverVersion: ServerVersion,
-) = createDeviceProfile(
-	mediaTest = MediaCodecCapabilitiesTest(userPreferences[UserPreferences.softwareCodecsEnabled]),
-	maxBitrate = userPreferences.getMaxBitrate(),
-	isAC3PrefEnabled = userPreferences.isBitstreamAudioEnabled(context, BitstreamAudioFormat.AC3),
-	isEAC3PrefEnabled = userPreferences.isBitstreamAudioEnabled(context, BitstreamAudioFormat.EAC3),
-	isDTSPrefEnabled = userPreferences.isBitstreamAudioEnabled(context, BitstreamAudioFormat.DTS),
-	isTrueHDPrefEnabled = userPreferences.isBitstreamAudioEnabled(context, BitstreamAudioFormat.TRUEHD),
-	downMixAudio = userPreferences[UserPreferences.audioBehaviour] == AudioBehavior.DOWNMIX_TO_STEREO,
-	assDirectPlay = userPreferences[UserPreferences.assDirectPlay],
-	pgsDirectPlay = userPreferences[UserPreferences.pgsDirectPlay],
-	userAVCLevel = userPreferences[UserPreferences.userAVCLevel].level,
-	userHEVCLevel = userPreferences[UserPreferences.userHEVCLevel].level,
-	forceEnabledHdr = userPreferences.getHdrRangeTypesFor(HdrOverrideMode.ENABLE),
-	forceDisabledHdr = userPreferences.getHdrRangeTypesFor(HdrOverrideMode.DISABLE),
-)
+): DeviceProfile {
+	val mediaTest = MediaCodecCapabilitiesTest(userPreferences[UserPreferences.softwareCodecsEnabled])
+
+	return createDeviceProfile(
+		mediaTest = mediaTest,
+		maxBitrate = userPreferences.getMaxBitrate(),
+		isAC3PrefEnabled = userPreferences.isAudioCodecEnabled(context, BitstreamAudioFormat.AC3, mediaTest),
+		isEAC3PrefEnabled = userPreferences.isAudioCodecEnabled(context, BitstreamAudioFormat.EAC3, mediaTest),
+		isDTSPrefEnabled = userPreferences.isAudioCodecEnabled(context, BitstreamAudioFormat.DTS, mediaTest),
+		isTrueHDPrefEnabled = userPreferences.isAudioCodecEnabled(context, BitstreamAudioFormat.TRUEHD, mediaTest),
+		downMixAudio = userPreferences[UserPreferences.audioBehaviour] == AudioBehavior.DOWNMIX_TO_STEREO,
+		assDirectPlay = userPreferences[UserPreferences.assDirectPlay],
+		pgsDirectPlay = userPreferences[UserPreferences.pgsDirectPlay],
+		userAVCLevel = userPreferences[UserPreferences.userAVCLevel].level,
+		userHEVCLevel = userPreferences[UserPreferences.userHEVCLevel].level,
+		forceEnabledHdr = userPreferences.getHdrRangeTypesFor(HdrOverrideMode.ENABLE),
+		forceDisabledHdr = userPreferences.getHdrRangeTypesFor(HdrOverrideMode.DISABLE),
+		fmp4TranscodingEnabled = userPreferences[UserPreferences.fmp4TranscodingEnabled],
+	)
+}
 
 fun createDeviceProfile(
 	mediaTest: MediaCodecCapabilitiesTest,
@@ -123,17 +143,18 @@ fun createDeviceProfile(
 	userAVCLevel: Int?,
 	userHEVCLevel: Int?,
 	forceEnabledHdr: Set<VideoRangeType>,
-	forceDisabledHdr: Set<VideoRangeType>
+	forceDisabledHdr: Set<VideoRangeType>,
+	fmp4TranscodingEnabled: Boolean,
 ) = buildDeviceProfile {
 	val allowedAudioCodecs = when {
 		downMixAudio -> downmixSupportedAudioCodecs
 		else -> supportedAudioCodecs
-	}.filter { supportedPassthroughAudioCodecs ->
-		when (supportedPassthroughAudioCodecs) {
+	}.filter { codec ->
+		when (codec) {
 			Codec.Audio.AC3 -> isAC3PrefEnabled
 			Codec.Audio.EAC3 -> isEAC3PrefEnabled
 			Codec.Audio.TRUEHD -> isTrueHDPrefEnabled
-			Codec.Audio.DTS -> isDTSPrefEnabled
+			Codec.Audio.DTS, Codec.Audio.DCA -> isDTSPrefEnabled
 			else -> true
 		}
 	}.toTypedArray()
@@ -195,7 +216,7 @@ fun createDeviceProfile(
 		enableSubtitlesInManifest = true
 	}
 
-	transcodingProfile {
+	if (fmp4TranscodingEnabled) transcodingProfile {
 		type = DlnaProfileType.VIDEO
 		context = EncodingContext.STREAMING
 
@@ -512,37 +533,39 @@ fun createDeviceProfile(
 		}
 	} - forceEnabledHdr + forceDisabledHdr
 
-	// Note: The codec profiles use a workaround to create correct behavior
-	// The notEquals condition will always fail the ConditionProcessor test in the server so we use applyConditions to only have the codec
-	// profile be active when the media in question uses one of the unsupported range types. The server will then use the value of the
-	// notEquals in the StreamBuilder to create a correct transcode pipeline
+	val supportedRangeTypesAv1 = VideoRangeType.entries - VideoRangeType.UNKNOWN - unsupportedRangeTypesAv1
+	val supportedRangeTypesHevc = VideoRangeType.entries - VideoRangeType.UNKNOWN - unsupportedRangeTypesHevc
 
 	// Codecs
 	// AV1
-	if (unsupportedRangeTypesAv1.isNotEmpty()) codecProfile {
+	codecProfile {
 		type = CodecType.VIDEO
 		codec = Codec.Video.AV1
 
 		conditions {
-			ProfileConditionValue.VIDEO_RANGE_TYPE notEquals unsupportedRangeTypesAv1.joinToString("|") { it.serialName }
-		}
-
-		applyConditions {
-			ProfileConditionValue.VIDEO_RANGE_TYPE inCollection unsupportedRangeTypesAv1.map { it.serialName }
+			ProfileConditionValue.VIDEO_RANGE_TYPE inCollection supportedRangeTypesAv1.map { it.serialName }
 		}
 	}
 
 	// HEVC
-	if (unsupportedRangeTypesHevc.isNotEmpty()) codecProfile {
+	codecProfile {
 		type = CodecType.VIDEO
 		codec = Codec.Video.HEVC
 
 		conditions {
-			ProfileConditionValue.VIDEO_RANGE_TYPE notEquals unsupportedRangeTypesHevc.joinToString("|") { it.serialName }
+			ProfileConditionValue.VIDEO_RANGE_TYPE inCollection supportedRangeTypesHevc.map { it.serialName }
 		}
+	}
 
-		applyConditions {
-			ProfileConditionValue.VIDEO_RANGE_TYPE inCollection unsupportedRangeTypesHevc.map { it.serialName }
+	// The player can't detect Dolby Vision in MPEG-TS, exclude it so the server prefers fMP4. Without fMP4 there is nothing to prefer and
+	// the server would encode the video again, while most Dolby Vision video still plays as HDR10 from MPEG-TS
+	if (fmp4TranscodingEnabled && VideoRangeType.DOVI in supportedRangeTypesHevc) codecProfile {
+		type = CodecType.VIDEO
+		codec = Codec.Video.HEVC
+		container = Codec.Container.TS
+
+		conditions {
+			ProfileConditionValue.VIDEO_RANGE_TYPE inCollection (supportedRangeTypesHevc - doviRangeTypes).map { it.serialName }
 		}
 	}
 

@@ -7,6 +7,11 @@ import org.jellyfin.sdk.model.api.ItemSortBy
 import org.jellyfin.sdk.model.api.request.GetItemsRequest
 
 class ByLetterFragment : BrowseFolderFragment() {
+	private companion object {
+		// All rows are loaded at once, more items are loaded when scrolling
+		const val CHUNK_SIZE = 20
+	}
+
 	override suspend fun setupQueries(rowLoader: RowLoader) {
 		val childCount = folder?.childCount ?: 0
 		if (childCount <= 0) return
@@ -20,10 +25,10 @@ class ByLetterFragment : BrowseFolderFragment() {
 			includeItemTypes = includeType?.let(BaseItemKind::fromNameOrNull)?.let(::setOf),
 			nameLessThan = letters.substring(0, 1),
 			recursive = true,
-			fields = ItemRepository.itemFields,
+			fields = ItemRepository.browseFields,
 		)
 
-		rows.add(BrowseRowDef("#", numbersItemsRequest, 40))
+		rows.add(BrowseRowDef("#", numbersItemsRequest, CHUNK_SIZE))
 
 		// Add all the defined letters
 		for (letter in letters.toCharArray()) {
@@ -33,10 +38,10 @@ class ByLetterFragment : BrowseFolderFragment() {
 				includeItemTypes = includeType?.let(BaseItemKind::fromNameOrNull)?.let(::setOf),
 				nameStartsWith = letter.toString(),
 				recursive = true,
-				fields = ItemRepository.itemFields,
+				fields = ItemRepository.browseFields,
 			)
 
-			rows.add(BrowseRowDef(letter.toString(), letterItemsRequest, 40))
+			rows.add(BrowseRowDef(letter.toString(), letterItemsRequest, CHUNK_SIZE))
 		}
 
 		rowLoader.loadRows(rows)

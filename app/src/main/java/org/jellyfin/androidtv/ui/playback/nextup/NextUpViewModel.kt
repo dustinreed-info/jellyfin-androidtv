@@ -14,9 +14,11 @@ import org.jellyfin.androidtv.util.apiclient.itemImages
 import org.jellyfin.androidtv.util.apiclient.parentImages
 import org.jellyfin.androidtv.util.sdk.getDisplayName
 import org.jellyfin.sdk.api.client.ApiClient
+import org.jellyfin.sdk.api.client.exception.ApiClientException
 import org.jellyfin.sdk.api.client.extensions.userLibraryApi
 import org.jellyfin.sdk.model.UUID
 import org.jellyfin.sdk.model.api.ImageType
+import timber.log.Timber
 
 class NextUpViewModel(
 	private val context: Context,
@@ -33,7 +35,12 @@ class NextUpViewModel(
 			_item.value = null
 			_state.value = NextUpState.NO_DATA
 		} else {
-			_item.value = loadItemData(id)
+			try {
+				_item.value = loadItemData(id)
+			} catch (err: ApiClientException) {
+				Timber.e(err, "Unable to load item $id")
+				_state.value = NextUpState.NO_DATA
+			}
 		}
 	}
 

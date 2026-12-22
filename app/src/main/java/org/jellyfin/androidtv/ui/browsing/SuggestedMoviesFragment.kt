@@ -1,12 +1,11 @@
 package org.jellyfin.androidtv.ui.browsing
 
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.R
 import org.jellyfin.androidtv.constant.QueryType
 import org.jellyfin.androidtv.data.repository.ItemRepository
+import org.jellyfin.androidtv.util.launchApiRequest
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -23,7 +22,7 @@ class SuggestedMoviesFragment : EnhancedBrowseFragment() {
 	}
 
 	override fun setupQueries(rowLoader: RowLoader) {
-		lifecycleScope.launch {
+		launchApiRequest {
 			val response = withContext(Dispatchers.IO) {
 				api.itemsApi.getItems(
 					parentId = mFolder.id,

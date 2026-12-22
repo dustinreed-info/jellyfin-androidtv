@@ -197,6 +197,11 @@ class UserPreferences(context: Context) : SharedPreferenceStore(
 		var playbackRewriteVideoEnabled = booleanPreference("playback_new", false)
 
 		/**
+		 * Use new experimental composed based UI rewrite
+		 */
+		var experimentalUiEnabled = booleanPreference("ui_v2", false)
+
+		/**
 		 * When to show the clock.
 		 */
 		var clockBehavior = enumPreference("pref_clock_behavior", ClockBehavior.ALWAYS)
@@ -248,6 +253,11 @@ class UserPreferences(context: Context) : SharedPreferenceStore(
 		var subtitlesOffsetPosition = floatPreference("subtitles_offset_position", 0.08f)
 
 		/**
+		 * Move subtitles out of the picture into the letterbox bars
+		 */
+		var subtitlesInLetterbox = booleanPreference("subtitles_in_letterbox", false)
+
+		/**
 		 * Show screensaver in app
 		 */
 		var screensaverInAppEnabled = booleanPreference("screensaver_inapp_enabled", true)
@@ -289,14 +299,22 @@ class UserPreferences(context: Context) : SharedPreferenceStore(
 		var playerZoomMode = enumPreference("player_zoom_mode", ZoomMode.FIT)
 
 		/**
-		 * Enable libass.
+		 * Enable libass. When disabled the server has to transcode the video to show ASS/SSA subtitles.
 		 */
-		var assDirectPlay = booleanPreference("libass_enabled", false)
+		var assDirectPlay = booleanPreference("libass_enabled", true)
 
 		/**
 		 * Always burn in subtitles when transcoding.
 		 */
 		var subtitlesBurnDuringTranscode = booleanPreference("subtitles_burn_during_transcode", false)
+
+		/**
+		 * Allow fMP4 transcoding.
+		 *
+		 * Off by default because Media3 1.11 fails to parse fMP4 segments with negative decode timestamps, which the server often creates.
+		 * Fixed in Media3 1.12.
+		 */
+		var fmp4TranscodingEnabled = booleanPreference("fmp4_transcoding_enabled", false)
 
 		/**
 		 * Enable PGS subtitle direct-play.

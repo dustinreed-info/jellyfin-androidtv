@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,7 +42,51 @@ import org.jellyfin.sdk.model.api.request.GetSeasonsRequest
 import org.jellyfin.sdk.model.api.request.GetSimilarItemsRequest
 import org.jellyfin.sdk.model.api.request.GetUpcomingEpisodesRequest
 import timber.log.Timber
-import kotlin.math.min
+
+/**
+ * Put a page of [loaded] items in the [current] items at [offset]. The items after the page are kept, up to a size of [total], so the list
+ * does not get shorter when only the first page is refreshed.
+ */
+internal fun <T : Any, K : Any> mergeItems(
+	current: List<T>,
+	loaded: List<T>,
+	offset: Int,
+	total: Int,
+	key: (T) -> K?,
+): List<T> {
+	val before = current.take(offset)
+	val loadedKeys = loaded.mapNotNullTo(mutableSetOf(), key)
+	val after = current
+		.drop(before.size + loaded.size)
+		// Items move to an earlier page when the items before them are removed
+		.filterNot { key(it) in loadedKeys }
+		.take((total - before.size - loaded.size).coerceAtLeast(0))
+
+	return before + loaded + after
+}
+
+/**
+ * Find the index to insert [element] at in [current] when the elements should be sorted like [order]. Elements missing in [order] are ignored.
+ */
+internal fun <T : Any> findInsertIndex(current: List<T>, order: List<T>, element: T): Int {
+	val position = order.indexOf(element)
+	val previous = order.take(position.coerceAtLeast(0)).asReversed().firstOrNull { it in current }
+	val next = order.drop(position + 1).firstOrNull { position != -1 && it in current }
+
+	return when {
+		previous != null -> current.indexOf(previous) + 1
+		next != null -> current.indexOf(next)
+		else -> current.size
+	}
+}
+
+/**
+ * Start loading items and cancel the previous request. When both requests finish their items would be added after each other.
+ */
+private fun ItemRowAdapter.launchRetrieve(block: suspend CoroutineScope.() -> Unit) {
+	retrieveJob?.cancel()
+	retrieveJob = ProcessLifecycleOwner.get().lifecycleScope.launch(block = block)
+}
 
 fun <T : Any> ItemRowAdapter.setItems(
 	items: Collection<T>,
@@ -49,30 +94,32 @@ fun <T : Any> ItemRowAdapter.setItems(
 ) {
 	Timber.i("Creating items from $itemsLoaded existing and ${items.size} new, adapter size is ${size()}")
 
-	val allItems = buildList {
-		// Add current items before loaded items
-		repeat(itemsLoaded) {
-			add(this@setItems.get(it))
-		}
+	val allItems = mergeItems(
+		current = toList(),
+		loaded = items.mapIndexedNotNull { index, item -> transform(item, itemsLoaded + index) },
+		offset = itemsLoaded,
+		// Items from before the sorting or filters changed don't belong in the list anymore
+		total = if (isQueryChanged) 0 else totalItems,
+		key = { item -> (item as? BaseRowItem)?.itemId },
+	)
+	isQueryChanged = false
 
-		// Add loaded items
-		val mappedItems = items.mapIndexedNotNull { index, item ->
-			transform(item, itemsLoaded + index)
-		}
-		mappedItems.forEach { add(it) }
-
-		// Add current items after loaded items
-		repeat(min(totalItems, size()) - itemsLoaded - mappedItems.size) {
-			add(this@setItems.get(it + itemsLoaded + mappedItems.size))
-		}
-	}
-
-	replaceAll(allItems)
+	replaceAll(
+		items = allItems,
+		// Update changed items instead of replacing them to keep the focus
+		areItemsTheSame = { old, new ->
+			old == new || (old is BaseRowItem && new is BaseRowItem && old.itemId != null && old.itemId == new.itemId)
+		},
+		// Other types of items are equal when they have the same id
+		areContentsTheSame = { old, new -> old === new || (old is BaseItemDtoBaseRowItem && old == new) },
+	)
 	itemsLoaded = allItems.size
+
+	if (allItems.isNotEmpty()) restoreRow()
 }
 
 fun ItemRowAdapter.retrieveResumeItems(api: ApiClient, query: GetResumeItemsRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.itemsApi.getResumeItems(query).content
@@ -98,7 +145,7 @@ fun ItemRowAdapter.retrieveResumeItems(api: ApiClient, query: GetResumeItemsRequ
 }
 
 fun ItemRowAdapter.retrieveNextUpItems(api: ApiClient, query: GetNextUpRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.tvShowsApi.getNextUp(query).content
@@ -157,7 +204,7 @@ fun ItemRowAdapter.retrieveNextUpItems(api: ApiClient, query: GetNextUpRequest) 
 }
 
 fun ItemRowAdapter.retrieveLatestMedia(api: ApiClient, query: GetLatestMediaRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.userLibraryApi.getLatestMedia(query).content
@@ -186,7 +233,7 @@ fun ItemRowAdapter.retrieveLatestMedia(api: ApiClient, query: GetLatestMediaRequ
 }
 
 fun ItemRowAdapter.retrieveSpecialFeatures(api: ApiClient, query: GetSpecialsRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.userLibraryApi.getSpecialFeatures(query.itemId).content
@@ -208,7 +255,7 @@ fun ItemRowAdapter.retrieveSpecialFeatures(api: ApiClient, query: GetSpecialsReq
 }
 
 fun ItemRowAdapter.retrieveAdditionalParts(api: ApiClient, query: GetAdditionalPartsRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.videosApi.getAdditionalPart(query.itemId).content
@@ -228,7 +275,7 @@ fun ItemRowAdapter.retrieveAdditionalParts(api: ApiClient, query: GetAdditionalP
 }
 
 fun ItemRowAdapter.retrieveUserViews(api: ApiClient, userViewsRepository: UserViewsRepository) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.userViewsApi.getUserViews().content
@@ -251,7 +298,7 @@ fun ItemRowAdapter.retrieveUserViews(api: ApiClient, userViewsRepository: UserVi
 }
 
 fun ItemRowAdapter.retrieveSeasons(api: ApiClient, query: GetSeasonsRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.tvShowsApi.getSeasons(query).content
@@ -271,7 +318,7 @@ fun ItemRowAdapter.retrieveSeasons(api: ApiClient, query: GetSeasonsRequest) {
 }
 
 fun ItemRowAdapter.retrieveUpcomingEpisodes(api: ApiClient, query: GetUpcomingEpisodesRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.tvShowsApi.getUpcomingEpisodes(query).content
@@ -291,7 +338,7 @@ fun ItemRowAdapter.retrieveUpcomingEpisodes(api: ApiClient, query: GetUpcomingEp
 }
 
 fun ItemRowAdapter.retrieveSimilarItems(api: ApiClient, query: GetSimilarItemsRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.libraryApi.getSimilarItems(query).content
@@ -311,7 +358,7 @@ fun ItemRowAdapter.retrieveSimilarItems(api: ApiClient, query: GetSimilarItemsRe
 }
 
 fun ItemRowAdapter.retrieveTrailers(api: ApiClient, query: GetTrailersRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.userLibraryApi.getLocalTrailers(itemId = query.itemId)
@@ -342,7 +389,7 @@ fun ItemRowAdapter.retrieveLiveTvRecommendedPrograms(
 	api: ApiClient,
 	query: GetRecommendedProgramsRequest
 ) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.liveTvApi.getRecommendedPrograms(query).content
@@ -368,7 +415,7 @@ fun ItemRowAdapter.retrieveLiveTvRecommendedPrograms(
 }
 
 fun ItemRowAdapter.retrieveLiveTvRecordings(api: ApiClient, query: GetRecordingsRequest) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.liveTvApi.getRecordings(query).content
@@ -398,7 +445,7 @@ fun ItemRowAdapter.retrieveLiveTvSeriesTimers(
 	context: Context,
 	canManageRecordings: Boolean
 ) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.liveTvApi.getSeriesTimers().content
@@ -454,7 +501,7 @@ fun ItemRowAdapter.retrieveLiveTvChannels(
 	startIndex: Int,
 	batchSize: Int
 ) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.liveTvApi.getLiveTvChannels(
@@ -491,7 +538,7 @@ fun ItemRowAdapter.retrieveAlbumArtists(
 	startIndex: Int,
 	batchSize: Int
 ) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.artistsApi.getAlbumArtists(
@@ -528,7 +575,7 @@ fun ItemRowAdapter.retrieveArtists(
 	startIndex: Int,
 	batchSize: Int
 ) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.artistsApi.getArtists(
@@ -565,7 +612,7 @@ fun ItemRowAdapter.retrieveItems(
 	startIndex: Int,
 	batchSize: Int
 ) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.itemsApi.getItems(
@@ -600,7 +647,7 @@ fun ItemRowAdapter.retrievePremieres(
 	api: ApiClient,
 	query: GetItemsRequest,
 ) {
-	ProcessLifecycleOwner.get().lifecycleScope.launch {
+	launchRetrieve {
 		runCatching {
 			val response = withContext(Dispatchers.IO) {
 				api.itemsApi.getItems(query).content
@@ -710,7 +757,7 @@ fun ItemRowAdapter.refreshItem(
 			}
 		}.fold(
 			onSuccess = { refreshedBaseItem ->
-				val index = indexOf(currentBaseRowItem)
+				val index = indexOfFirst { (it as? BaseRowItem)?.itemId == currentBaseItem.id }
 				// Item could be removed while API was loading, check if the index is valid first
 				if (index == -1) return@fold
 

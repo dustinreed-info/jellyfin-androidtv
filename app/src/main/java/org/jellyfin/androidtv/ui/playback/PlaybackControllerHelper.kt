@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.ui.playback.segment.MediaSegmentAction
@@ -51,6 +52,21 @@ fun PlaybackController.disableDefaultSubtitles() {
 	}
 }
 
+/**
+ * Switch subtitles because the user asked for it, the choice is used again for the next episodes.
+ */
+fun PlaybackController.selectSubtitle(index: Int) {
+	val item = currentlyPlayingItem
+	val stream = currentMediaSource?.mediaStreams?.firstOrNull { it.type == MediaStreamType.SUBTITLE && it.index == index }
+
+	if (item != null && (stream != null || index == -1)) {
+		val videoQueueManager by fragment.inject<VideoQueueManager>()
+		videoQueueManager.setSubtitleChoice(item, stream)
+	}
+
+	setSubtitleIndex(index)
+}
+
 @OptIn(UnstableApi::class)
 @JvmOverloads
 fun PlaybackController.setSubtitleIndex(index: Int, force: Boolean = false) {
@@ -58,16 +74,6 @@ fun PlaybackController.setSubtitleIndex(index: Int, force: Boolean = false) {
 
 	// Already using this subtitle index
 	if (mCurrentOptions.subtitleStreamIndex == index && !force) return
-
-	// Save subtitle language preference for restoration after NextUp screen
-	val videoQueueManager by fragment.inject<VideoQueueManager>()
-	if (index == -1) {
-		// Use empty string to indicate "subtitles explicitly disabled" vs null meaning "no preference"
-		videoQueueManager.setLastPlayedSubtitleLanguageIsoCode("")
-	} else {
-		val stream = currentMediaSource.mediaStreams?.firstOrNull { it.type == MediaStreamType.SUBTITLE && it.index == index }
-		videoQueueManager.setLastPlayedSubtitleLanguageIsoCode(stream?.language)
-	}
 
 	// Disable subtitles
 	if (index == -1) {
@@ -122,21 +128,32 @@ fun PlaybackController.setSubtitleIndex(index: Int, force: Boolean = false) {
 					}
 				} else {
 					// The server does not send a reliable index in all cases, so calculate it manually
-					val localIndex = mediaSource.mediaStreams.orEmpty()
+					val textGroups = mVideoManager.mExoPlayer.currentTracks.groups
+						.filter { it.type == C.TRACK_TYPE_TEXT }
+						.filterNot { it.length == 1 && it.getTrackFormat(0).id?.contains(":JF_EXTERNAL:") == true }
+					val candidates = mediaSource.mediaStreams.orEmpty()
 						.filter { it.type == MediaStreamType.SUBTITLE }
-						.filter { it.deliveryMethod == SubtitleDeliveryMethod.EMBED || it.deliveryMethod == SubtitleDeliveryMethod.HLS }
-						.indexOf(stream)
-						.takeIf { it != -1 }
+						.filter {
+							if (stream.deliveryMethod == SubtitleDeliveryMethod.EMBED) {
+								// ExoPlayer exposes every subtitle track of the container, including the ones the server
+								// would burn in (ASS/SSA without libass), so they must be counted to match its track groups
+								!it.isExternal
+							} else {
+								it.deliveryMethod == SubtitleDeliveryMethod.EMBED || it.deliveryMethod == SubtitleDeliveryMethod.HLS
+							}
+						}
+					val localIndex = matchSubtitleTrack(
+						candidates.map { it.language },
+						candidates.indexOf(stream),
+						textGroups.map { it.getTrackFormat(0).language },
+					)
 
 					if (localIndex == null) {
 						Timber.w("Failed to find local subtitle index")
 						return setSubtitleIndex(-1)
 					}
 
-					mVideoManager.mExoPlayer.currentTracks.groups
-						.filter { it.type == C.TRACK_TYPE_TEXT }
-						.filterNot { it.length == 1 && it.getTrackFormat(0).id?.endsWith(":JF_EXTERNAL:$index") == true }
-						.getOrNull(localIndex)
+					textGroups.getOrNull(localIndex)
 				}?.mediaTrackGroup
 
 				if (group == null) {
@@ -169,11 +186,15 @@ fun PlaybackController.applyMediaSegments(
 ) {
 	val mediaSegmentRepository by fragment.inject<MediaSegmentRepository>()
 
-	fragment?.clearSkipOverlay()
-	fragment.lifecycleScope.launch {
+	fragment?.viewLifecycleOwnerLiveData?.value?.lifecycleScope?.launch {
+		fragment?.clearSkipOverlay()
 		val mediaSegments = runCatching {
 			mediaSegmentRepository.getSegmentsForItem(item)
 		}.getOrNull().orEmpty()
+
+		ensureActive()
+		// Playback may have ended while the media segments were loading
+		if (!hasFragment()) return@launch
 
 		for (mediaSegment in mediaSegments) {
 			val action = mediaSegmentRepository.getMediaSegmentAction(mediaSegment)

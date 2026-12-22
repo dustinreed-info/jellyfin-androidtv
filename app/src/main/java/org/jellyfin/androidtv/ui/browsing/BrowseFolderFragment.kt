@@ -10,7 +10,6 @@ import androidx.leanback.widget.Presenter
 import androidx.leanback.widget.Row
 import androidx.leanback.widget.RowPresenter
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -22,6 +21,7 @@ import org.jellyfin.androidtv.ui.itemhandling.ItemRowAdapter
 import org.jellyfin.androidtv.ui.presentation.CardPresenter
 import org.jellyfin.androidtv.ui.presentation.MutableObjectAdapter
 import org.jellyfin.androidtv.ui.presentation.PositionableListRowPresenter
+import org.jellyfin.androidtv.util.launchApiRequest
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.koin.android.ext.android.inject
 
@@ -67,7 +67,7 @@ abstract class BrowseFolderFragment : BrowseSupportFragment(), RowLoader {
 		}
 
 		// Initialize
-		lifecycleScope.launch {
+		launchApiRequest {
 			lifecycle.repeatOnLifecycle(Lifecycle.State.CREATED) {
 				setupQueries(this@BrowseFolderFragment)
 			}

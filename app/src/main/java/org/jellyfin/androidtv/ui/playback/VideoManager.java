@@ -51,6 +51,7 @@ import org.jellyfin.androidtv.data.compat.StreamInfo;
 import org.jellyfin.androidtv.preference.UserPreferences;
 import org.jellyfin.androidtv.preference.constant.BufferLength;
 import org.jellyfin.androidtv.preference.constant.ZoomMode;
+import org.jellyfin.playback.media3.exoplayer.support.FirstVariantTrackSelectionFactory;
 import org.jellyfin.sdk.api.client.ApiClient;
 import org.jellyfin.sdk.model.api.MediaStream;
 import org.jellyfin.sdk.model.api.MediaStreamType;
@@ -73,6 +74,9 @@ import timber.log.Timber;
 
 @OptIn(markerClass = UnstableApi.class)
 public class VideoManager {
+    /** Rendering ASS subtitles in 4K is too slow for most devices and hardly looks different. */
+    private static final int ASS_MAX_RENDER_PIXELS = 1920 * 1080;
+
     private ZoomMode mZoomMode;
     private Activity mActivity;
     private Equalizer mEqualizer;
@@ -82,7 +86,10 @@ public class VideoManager {
     private PlaybackOverlayFragmentHelper _helper;
     public ExoPlayer mExoPlayer;
     private PlayerView mExoPlayerView;
+    private LetterboxSubtitleOverlay letterboxSubtitles;
+    private View.OnLayoutChangeListener subtitleSafetyListener;
     private Handler mHandler = new Handler();
+    private final SubtitleDelay subtitleDelay = new SubtitleDelay();
 
     private long mMetaDuration = -1;
     private long lastExoPlayerPosition = -1;
@@ -99,7 +106,11 @@ public class VideoManager {
         nightModeEnabled = userPreferences.get(UserPreferences.Companion.getAudioNightMode());
 
         boolean assDirectPlay = userPreferences.get(UserPreferences.Companion.getAssDirectPlay());
-        AssHandler assHandler = assDirectPlay ? new AssHandler(AssRenderType.OVERLAY_OPEN_GL, new AssHandlerConfig()) : null;
+        AssHandlerConfig assDefaults = new AssHandlerConfig();
+        AssHandler assHandler = assDirectPlay ? new AssHandler(
+                AssRenderType.OVERLAY_OPEN_GL,
+                new AssHandlerConfig(assDefaults.getGlyphSize(), assDefaults.getCacheSize(), ASS_MAX_RENDER_PIXELS)
+        ) : null;
 
         mExoPlayer = configureExoplayerBuilder(activity, assHandler).build();
 
@@ -130,7 +141,8 @@ public class VideoManager {
                 TypefaceCompat.create(activity, Typeface.DEFAULT, textWeight, false)
         );
         mExoPlayerView.getSubtitleView().setFixedTextSize(TypedValue.COMPLEX_UNIT_DIP, userPreferences.get(UserPreferences.Companion.getSubtitlesTextSize()));
-        mExoPlayerView.getSubtitleView().setBottomPaddingFraction(userPreferences.get(UserPreferences.Companion.getSubtitlesOffsetPosition()));
+        subtitleSafetyListener = SubtitleViewSafety.apply(mExoPlayerView.getSubtitleView(),
+                userPreferences.get(UserPreferences.Companion.getSubtitlesOffsetPosition()));
         mExoPlayerView.getSubtitleView().setStyle(subtitleStyle);
 
         if (assHandler != null) {
@@ -138,10 +150,19 @@ public class VideoManager {
             mExoPlayerView.getSubtitleView().addView(new AssSubtitleView(mActivity, assHandler));
         }
 
+        if (userPreferences.get(UserPreferences.Companion.getSubtitlesInLetterbox())) {
+            letterboxSubtitles = new LetterboxSubtitleOverlay(activity, mExoPlayerView, subtitleStyle,
+                    userPreferences.get(UserPreferences.Companion.getSubtitlesTextSize()),
+                    userPreferences.get(UserPreferences.Companion.getSubtitlesOffsetPosition()));
+            FrameLayout parent = (FrameLayout) mExoPlayerView.getParent();
+            parent.addView(letterboxSubtitles, parent.indexOfChild(mExoPlayerView) + 1,
+                    new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+
         mExoPlayer.addListener(new Player.Listener() {
             @Override
             public void onPlayerError(@NonNull PlaybackException error) {
-                Timber.e("***** Got error from player");
+                Timber.e(error, "***** Got error from player");
                 if (mPlaybackControllerNotifiable != null) mPlaybackControllerNotifiable.onError();
                 stopProgressLoop();
             }
@@ -222,7 +243,7 @@ public class VideoManager {
         defaultRendererFactory.setEnableDecoderFallback(true);
         defaultRendererFactory.setExtensionRendererMode(determineExoPlayerExtensionRendererMode());
 
-        DefaultTrackSelector trackSelector = new DefaultTrackSelector(context);
+        DefaultTrackSelector trackSelector = new DefaultTrackSelector(context, new FirstVariantTrackSelectionFactory());
         trackSelector.setParameters(trackSelector.buildUponParameters()
                 .setAudioOffloadPreferences(new TrackSelectionParameters.AudioOffloadPreferences.Builder()
                         .setAudioOffloadMode(TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED)
@@ -243,9 +264,9 @@ public class VideoManager {
             DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(dataSourceFactory, assExtractorsFactory);
             mediaSourceFactory.setSubtitleParserFactory(assSubtitleParserFactory);
             exoPlayerBuilder.setMediaSourceFactory(mediaSourceFactory);
-            exoPlayerBuilder.setRenderersFactory(new AssRenderersFactory(assHandler, defaultRendererFactory));
+            exoPlayerBuilder.setRenderersFactory(new DelayedSubtitleRenderersFactory(new AssRenderersFactory(assHandler, defaultRendererFactory), subtitleDelay));
         } else {
-            exoPlayerBuilder.setRenderersFactory(defaultRendererFactory);
+            exoPlayerBuilder.setRenderersFactory(new DelayedSubtitleRenderersFactory(defaultRendererFactory, subtitleDelay));
             exoPlayerBuilder.setMediaSourceFactory(new DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory));
         }
 
@@ -293,6 +314,14 @@ public class VideoManager {
                 mExoPlayerView.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FILL);
                 break;
         }
+    }
+
+    public int getSubtitleDelay() {
+        return subtitleDelay.getMilliseconds();
+    }
+
+    public void setSubtitleDelay(int milliseconds) {
+        subtitleDelay.setMilliseconds(milliseconds);
     }
 
     public void setMetaDuration(long duration) {
@@ -386,7 +415,10 @@ public class VideoManager {
         return flags;
     }
 
-    public void setMediaStreamInfo(ApiClient api, StreamInfo streamInfo) {
+    /**
+     * @param startPosition Position in milliseconds to start playback from, ignored for streams that are not seekable
+     */
+    public void setMediaStreamInfo(ApiClient api, StreamInfo streamInfo, long startPosition) {
         String path = streamInfo.getMediaUrl();
         if (path == null) {
             Timber.w("Video path is null cannot continue");
@@ -397,10 +429,14 @@ public class VideoManager {
         try {
             // Add external subtitles
             List<MediaItem.SubtitleConfiguration> subtitleConfigurations = new ArrayList<>();
+            List<String> assSourceIds = new ArrayList<>();
             for (MediaStream mediaStream : streamInfo.getMediaSource().getMediaStreams()) {
                 if (mediaStream.getType() != MediaStreamType.SUBTITLE) continue;
 
                 if (mediaStream.getDeliveryMethod() == SubtitleDeliveryMethod.EXTERNAL) {
+                    if ("ass".equalsIgnoreCase(mediaStream.getCodec()) || "ssa".equalsIgnoreCase(mediaStream.getCodec())) {
+                        assSourceIds.add("JF_EXTERNAL:" + mediaStream.getIndex());
+                    }
                     Uri subtitleUri = Uri.parse(api.createUrl(mediaStream.getDeliveryUrl(), Collections.emptyMap(), Collections.emptyMap(), true));
                     MediaItem.SubtitleConfiguration subtitleConfiguration = new MediaItem.SubtitleConfiguration.Builder(subtitleUri)
                             .setId("JF_EXTERNAL:" + String.valueOf(mediaStream.getIndex()))
@@ -414,12 +450,14 @@ public class VideoManager {
                 }
             }
 
+            if (letterboxSubtitles != null) letterboxSubtitles.setAssSourceIds(assSourceIds);
+
             MediaItem mediaItem = new MediaItem.Builder()
                     .setUri(Uri.parse(path))
                     .setSubtitleConfigurations(subtitleConfigurations)
                     .build();
 
-            mExoPlayer.setMediaItem(mediaItem);
+            mExoPlayer.setMediaItem(mediaItem, startPosition > 0 ? startPosition : C.TIME_UNSET);
             mExoPlayer.prepare();
         } catch (IllegalStateException e) {
             Timber.e(e, "Unable to set video path.  Probably backing out.");
@@ -608,6 +646,14 @@ public class VideoManager {
 
     private void releasePlayer() {
         _helper.setScreensaverLock(false);
+        if (subtitleSafetyListener != null) {
+            mExoPlayerView.getSubtitleView().removeOnLayoutChangeListener(subtitleSafetyListener);
+            subtitleSafetyListener = null;
+        }
+        if (letterboxSubtitles != null) {
+            letterboxSubtitles.release();
+            letterboxSubtitles = null;
+        }
         if (mExoPlayer != null) {
             mExoPlayerView.setPlayer(null);
             mExoPlayer.release();

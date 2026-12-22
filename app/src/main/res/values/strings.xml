@@ -64,6 +64,7 @@
     <string name="lbl_favorite">Favorite</string>
     <string name="lbl_watched">Watched</string>
     <string name="lbl_sd">SD</string>
+    <string name="lbl_3d">3D</string>
     <string name="lbl_runs">"Runs"</string>
     <string name="runtime_hours_minutes">%1$dh %2$dm</string>
     <string name="runtime_minutes">%1$dm</string>
@@ -269,6 +270,8 @@
     <string name="lbl_news">News</string>
     <string name="lbl_new_only">New only</string>
     <string name="lbl_subtitle_delay">Subtitle delay</string>
+    <string name="subtitle_delay_none">No delay</string>
+    <string name="subtitle_delay_seconds">%1$+.1f s</string>
     <string name="lbl_new_episodes">New episodes</string>
     <string name="lbl_premieres">Premieres</string>
     <string name="lbl_repeat_episodes">Repeat episodes</string>
@@ -450,6 +453,8 @@
     <string name="color_cyan">Cyan</string>
     <string name="pref_subtitles_size">Text size</string>
     <string name="pref_subtitles_position">Offset from bottom</string>
+    <string name="pref_subtitles_in_letterbox">Show subtitles in black bars</string>
+    <string name="pref_subtitles_in_letterbox_summary">Moves subtitles out of the picture into the black bars above and below it, including bars that are part of the video. Applies from the next playback.</string>
     <string name="pref_subtitles_bold">Bold text</string>
     <string name="server_issue_unable_to_connect">Unable to connect</string>
     <string name="server_issue_invalid_product">Server software is incompatible</string>
@@ -636,7 +641,7 @@
     <string name="codec_level_4_0">Level 4.0</string>
     <string name="preference_enable_ass">Direct play ASS subtitles</string>
     <string name="preference_enable_pgs_description">Requires transcoding when disabled</string>
-    <string name="preference_enable_ass_description">Experimental feature, may not work reliably</string>
+    <string name="preference_enable_ass_description">Shows styled subtitles on this device. Requires transcoding when disabled</string>
     <string name="auto">Auto</string>
     <plurals name="seconds">
         <item quantity="one">%1$s second</item>

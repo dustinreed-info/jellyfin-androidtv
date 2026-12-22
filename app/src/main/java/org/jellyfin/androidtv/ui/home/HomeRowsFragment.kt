@@ -16,9 +16,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -61,6 +63,10 @@ import timber.log.Timber
 import kotlin.time.Duration.Companion.seconds
 
 class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyListener {
+	private companion object {
+		val REFRESH_MESSAGE_DELAY = 1.seconds
+	}
+
 	private val api by inject<ApiClient>()
 	private val backgroundService by inject<BackgroundService>()
 	private val playbackManager by inject<PlaybackManager>()
@@ -82,6 +88,8 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 	private var currentItem: BaseRowItem? = null
 	private var currentRow: ListRow? = null
 	private var justLoaded = true
+	private var itemRowAdapters = emptyList<ItemRowAdapter>()
+	private var refreshPending = false
 
 	// Special rows
 	private val notificationsRow by lazy { NotificationsHomeFragmentRow(lifecycleScope, notificationsRepository) }
@@ -144,6 +152,11 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 						if (previousRow != null) itemAdapter.setSiblingRow(previousRow)
 					}
 				}
+
+				// Empty rows are removed, remember all rows to add them again when they get items
+				val rowOrder = rowsAdapter.toList()
+				itemRowAdapters = rowOrder.mapNotNull { row -> (row as? ListRow)?.adapter as? ItemRowAdapter }
+				itemRowAdapters.forEach { itemRowAdapter -> itemRowAdapter.setRowOrder(rowOrder) }
 			}
 		}
 
@@ -167,12 +180,18 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 
 		lifecycleScope.launch {
 			lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-				api.webSocket.subscribe<UserDataChangedMessage>()
-					.onEach { refreshRows(force = true, delayed = false) }
-					.launchIn(this)
-
-				api.webSocket.subscribe<LibraryChangedMessage>()
-					.onEach { refreshRows(force = true, delayed = false) }
+				merge<Any>(
+					api.webSocket.subscribe<UserDataChangedMessage>(),
+					api.webSocket.subscribe<LibraryChangedMessage>(),
+				)
+					// The server can send a lot of messages in a short time, refresh once for all messages received while waiting
+					.onEach { refreshPending = true }
+					.conflate()
+					.onEach {
+						delay(REFRESH_MESSAGE_DELAY)
+						refreshPending = false
+						refreshRows(force = true, delayed = false)
+					}
 					.launchIn(this)
 			}
 		}
@@ -199,7 +218,9 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 		if (!justLoaded) {
 			//Re-retrieve anything that needs it but delay slightly so we don't take away gui landing
 			refreshCurrentItem()
-			refreshRows()
+			// Messages are lost when leaving the screen before they are handled
+			refreshRows(force = refreshPending)
+			refreshPending = false
 		} else {
 			justLoaded = false
 		}
@@ -217,13 +238,12 @@ class HomeRowsFragment : RowsSupportFragment(), AudioEventListener, View.OnKeyLi
 	}
 
 	private fun refreshRows(force: Boolean = false, delayed: Boolean = true) {
-		lifecycleScope.launch(Dispatchers.IO) {
+		lifecycleScope.launch {
 			if (delayed) delay(1.5.seconds)
 
-			repeat(adapter.size()) { i ->
-				val rowAdapter = (adapter[i] as? ListRow)?.adapter as? ItemRowAdapter
-				if (force) rowAdapter?.Retrieve()
-				else rowAdapter?.ReRetrieveIfNeeded()
+			for (rowAdapter in itemRowAdapters) {
+				if (force) rowAdapter.Retrieve()
+				else rowAdapter.ReRetrieveIfNeeded()
 			}
 		}
 	}

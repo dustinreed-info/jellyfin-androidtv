@@ -69,7 +69,7 @@ class PlaybackManager(
 	) = lifecycleOwner.lifecycleScope.launch {
 		getVideoStreamInfoInternal(options, startTimeTicks).fold(
 			onSuccess = { callback.onResponse(it) },
-			onFailure = { callback.onError(Exception(it)) },
+			onFailure = { callback.onError(it as? Exception ?: Exception(it)) },
 		)
 	}
 
@@ -88,7 +88,7 @@ class PlaybackManager(
 
 		getVideoStreamInfoInternal(options, startTimeTicks).fold(
 			onSuccess = { callback.onResponse(it) },
-			onFailure = { callback.onError(Exception(it)) },
+			onFailure = { callback.onError(it as? Exception ?: Exception(it)) },
 		)
 	}
 
@@ -108,8 +108,8 @@ class PlaybackManager(
 					maxAudioChannels = options.maxAudioChannels,
 					audioStreamIndex = options.audioStreamIndex.takeIf { it != null && it >= 0 },
 					subtitleStreamIndex = options.subtitleStreamIndex,
-					allowVideoStreamCopy = true,
-					allowAudioStreamCopy = true,
+					allowVideoStreamCopy = options.allowStreamCopy,
+					allowAudioStreamCopy = options.allowStreamCopy,
 					autoOpenLiveStream = true,
 					alwaysBurnInSubtitleWhenTranscoding = options.alwaysBurnInSubtitleWhenTranscoding,
 				)

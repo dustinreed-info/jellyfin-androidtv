@@ -1,12 +1,12 @@
 package org.jellyfin.androidtv.ui.itemdetail
 
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.androidtv.data.repository.ItemMutationRepository
 import org.jellyfin.androidtv.data.repository.ItemRepository
+import org.jellyfin.androidtv.ui.navigation.NavigationRepository
+import org.jellyfin.androidtv.util.launchApiRequest
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.itemsApi
 import org.jellyfin.sdk.api.client.extensions.playlistsApi
@@ -19,8 +19,9 @@ import java.util.UUID
 
 fun ItemListFragment.loadItem(itemId: UUID) {
 	val api by inject<ApiClient>()
+	val navigationRepository by inject<NavigationRepository>()
 
-	lifecycleScope.launch {
+	launchApiRequest(onError = { navigationRepository.goBack() }) {
 		val item = withContext(Dispatchers.IO) {
 			api.userLibraryApi.getItem(itemId).content
 		}
@@ -34,7 +35,7 @@ fun MusicFavoritesListFragment.getFavoritePlaylist(
 ) {
 	val api by inject<ApiClient>()
 
-	lifecycleScope.launch {
+	launchApiRequest {
 		val result = withContext(Dispatchers.IO) {
 			api.itemsApi.getItems(
 				parentId = parentId,
@@ -57,7 +58,7 @@ fun ItemListFragment.getPlaylist(
 ) {
 	val api by inject<ApiClient>()
 
-	lifecycleScope.launch {
+	launchApiRequest {
 		val result = withContext(Dispatchers.IO) {
 			when {
 				item.type == BaseItemKind.PLAYLIST -> api.playlistsApi.getPlaylistItems(
@@ -84,7 +85,7 @@ fun ItemListFragment.getPlaylist(
 fun ItemListFragment.toggleFavorite(item: BaseItemDto, callback: (item: BaseItemDto) -> Unit) {
 	val itemMutationRepository by inject<ItemMutationRepository>()
 
-	lifecycleScope.launch {
+	launchApiRequest {
 		val userData = itemMutationRepository.setFavorite(
 			item = item.id,
 			favorite = !(item.userData?.isFavorite ?: false)

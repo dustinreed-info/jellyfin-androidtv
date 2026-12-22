@@ -59,10 +59,15 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     private final static long PROGRESS_REPORTING_INTERVAL = TimeUtils.secondsToMillis(3);
     // Frequency to report paused state
     private static final long PROGRESS_REPORTING_PAUSE_INTERVAL = TimeUtils.secondsToMillis(15);
+    // Difference in milliseconds between the requested and actual start position to ignore
+    private static final long START_POSITION_TOLERANCE = 1000;
+    // Includes the 1000/1001 difference between fractional and integer display rates.
+    private static final double REFRESH_RATE_TOLERANCE = 0.0011;
 
     private Lazy<PlaybackManager> playbackManager = inject(PlaybackManager.class);
     private Lazy<UserPreferences> userPreferences = inject(UserPreferences.class);
     private Lazy<VideoQueueManager> videoQueueManager = inject(VideoQueueManager.class);
+    private Lazy<SubtitleDelayStore> subtitleDelayStore = inject(SubtitleDelayStore.class);
     private Lazy<ApiClient> api = inject(ApiClient.class);
     private Lazy<DataRefreshService> dataRefreshService = inject(DataRefreshService.class);
     private Lazy<ReportingHelper> reportingHelper = inject(ReportingHelper.class);
@@ -291,16 +296,24 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     @Nullable
     private Display.Mode findBestDisplayMode(@Nullable MediaStream videoStream) {
-        if (mFragment == null || mDisplayModes == null || videoStream == null || videoStream.getRealFrameRate() == null || videoStream.getWidth() == null || videoStream.getHeight() == null)
+        if (mFragment == null || mDisplayModes == null || videoStream == null || videoStream.getRealFrameRate() == null
+                || videoStream.getWidth() == null || videoStream.getHeight() == null)
             return null;
 
-        int curWeight = 0;
+        float frameRate = videoStream.getRealFrameRate();
+        if (frameRate <= 0 || Float.isNaN(frameRate) || Float.isInfinite(frameRate))
+            return null;
+
+        int width = videoStream.getWidth();
+        int height = videoStream.getHeight();
+        double[] targetRates = {frameRate, frameRate * 2.0, frameRate * 2.5};
+        double bestScore = Double.POSITIVE_INFINITY;
+        double bestRateError = Double.POSITIVE_INFINITY;
         Display.Mode bestMode = null;
-        int sourceRate = Math.round(videoStream.getRealFrameRate() * 100);
 
         Display.Mode defaultMode = mFragment.requireActivity().getWindowManager().getDefaultDisplay().getMode();
 
-        Timber.d("trying to find display mode for video: %dx%d@%f", videoStream.getWidth(), videoStream.getHeight(), videoStream.getRealFrameRate());
+        Timber.d("trying to find display mode for video: %dx%d@%f", width, height, frameRate);
         for (Display.Mode mode : mDisplayModes) {
             Timber.d("considering display mode: %s - %dx%d@%f", mode.getModeId(), mode.getPhysicalWidth(), mode.getPhysicalHeight(), mode.getRefreshRate());
 
@@ -308,37 +321,27 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             if (mode.getPhysicalWidth() < 1280 || mode.getPhysicalHeight() < 720)  // Skip non-HD
                 continue;
 
-            if (mode.getPhysicalWidth() < videoStream.getWidth() || mode.getPhysicalHeight() < videoStream.getHeight())  // Disallow resolution downgrade
+            if (mode.getPhysicalWidth() < width || mode.getPhysicalHeight() < height)  // Disallow resolution downgrade
                 continue;
 
-            int rate = Math.round(mode.getRefreshRate() * 100);
-            if (rate != sourceRate && rate != sourceRate * 2 && rate != Math.round(sourceRate * 2.5)) // Skip inappropriate rates
-                continue;
-
-            Timber.i("qualifying display mode: %s - %dx%d@%f", mode.getModeId(), mode.getPhysicalWidth(), mode.getPhysicalHeight(), mode.getRefreshRate());
-
-            // if scaling on-device, keep native resolution modes at diff 0 (best score)
-            // for other resolutions when scaling on device, or if scaling on tv, score based on distance from media resolution
-
-            // use -1 as the default so, with SCALE_ON_DEVICE, a mode at native resolution will rank higher than
-            // a mode with equal refresh rate and the same resolution as the media
-            int resolutionDifference = -1;
-            if ((refreshRateSwitchingBehavior == RefreshRateSwitchingBehavior.SCALE_ON_DEVICE &&
-                    !(mode.getPhysicalWidth() == defaultMode.getPhysicalWidth() && mode.getPhysicalHeight() == defaultMode.getPhysicalHeight())) ||
-
-                    refreshRateSwitchingBehavior == RefreshRateSwitchingBehavior.SCALE_ON_TV) {
-
-                resolutionDifference = Math.abs(mode.getPhysicalWidth() - videoStream.getWidth());
-            }
-            int refreshRateDifference = rate - sourceRate;
-
-            // use 100,000 to account for refresh rates 120Hz+ (at 120Hz rate == 12,000)
-            int weight = 100000 - refreshRateDifference + 100000 - resolutionDifference;
-
-            if (weight > curWeight) {
-                Timber.d("preferring mode: %s - %dx%d@%f", mode.getModeId(), mode.getPhysicalWidth(), mode.getPhysicalHeight(), mode.getRefreshRate());
-                curWeight = weight;
-                bestMode = mode;
+            boolean preferNative = refreshRateSwitchingBehavior == RefreshRateSwitchingBehavior.SCALE_ON_DEVICE
+                    && mode.getPhysicalWidth() == defaultMode.getPhysicalWidth()
+                    && mode.getPhysicalHeight() == defaultMode.getPhysicalHeight();
+            int resolutionDifference = preferNative ? -1 : mode.getPhysicalWidth() - width;
+            for (double targetRate : targetRates) {
+                double rateError = Math.abs(mode.getRefreshRate() - targetRate);
+                if (rateError <= targetRate * REFRESH_RATE_TOLERANCE) {
+                    Timber.i("qualifying display mode: %s - %dx%d@%f", mode.getModeId(),
+                            mode.getPhysicalWidth(), mode.getPhysicalHeight(), mode.getRefreshRate());
+                    // Keep the existing balance of hundredths of a Hz to pixels. Prefer the closest rate on ties.
+                    double score = (targetRate - frameRate) * 100 + resolutionDifference;
+                    if (score < bestScore || (score == bestScore && rateError < bestRateError)) {
+                        bestScore = score;
+                        bestRateError = rateError;
+                        bestMode = mode;
+                    }
+                    break;
+                }
             }
         }
 
@@ -406,8 +409,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     }
 
     protected void play(long position, @Nullable Integer forcedSubtitleIndex) {
-        String forcedAudioLanguage = videoQueueManager.getValue().getLastPlayedAudioLanguageIsoCode();
-        Timber.i("Play called from state: %s with pos: %d, sub index: %d and forced audio: %s", mPlaybackState, position, forcedSubtitleIndex, forcedAudioLanguage);
+        Timber.i("Play called from state: %s with pos: %d, sub index: %d", mPlaybackState, position, forcedSubtitleIndex);
 
         if (mFragment == null) {
             Timber.w("mFragment is null, returning");
@@ -496,7 +498,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
                 // undo setting mSeekPosition for liveTV
                 if (isLiveTv) mSeekPosition = -1;
 
-                VideoOptions internalOptions = buildExoPlayerOptions(forcedSubtitleIndex, forcedAudioLanguage, item);
+                VideoOptions internalOptions = buildExoPlayerOptions(forcedSubtitleIndex, item);
 
                 playInternal(getCurrentlyPlayingItem(), position, internalOptions);
                 mPlaybackState = PlaybackState.BUFFERING;
@@ -514,23 +516,30 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     @NonNull
     private VideoOptions buildExoPlayerOptions(
             @Nullable Integer forcedSubtitleIndex,
-            @Nullable String forcedAudioLanguage,
             BaseItemDto item) {
         VideoOptions internalOptions = new VideoOptions();
         internalOptions.setItemId(item.getId());
         internalOptions.setMediaSources(item.getMediaSources());
         internalOptions.setAlwaysBurnInSubtitleWhenTranscoding(userPreferences.getValue().get(UserPreferences.Companion.getSubtitlesBurnDuringTranscode()));
         if (playbackRetries > 0 || (isLiveTv && !directStreamLiveTv)) internalOptions.setEnableDirectPlay(false);
-        if (playbackRetries > 1) internalOptions.setEnableDirectStream(false);
-        if (mCurrentOptions != null) {
+        if (playbackRetries > 1) {
+            // Copying the original video or audio already failed, so let the server encode both
+            internalOptions.setEnableDirectStream(false);
+            internalOptions.setAllowStreamCopy(false);
+        }
+        MediaSourceInfo currentMediaSource = getCurrentMediaSource();
+        // Stream indexes are only valid for the item they came from
+        if (mCurrentOptions != null && item.getId().equals(mCurrentOptions.getItemId())) {
             internalOptions.setSubtitleStreamIndex(mCurrentOptions.getSubtitleStreamIndex());
             internalOptions.setAudioStreamIndex(mCurrentOptions.getAudioStreamIndex());
+        } else if (currentMediaSource != null) {
+            internalOptions.setSubtitleStreamIndex(videoQueueManager.getValue().findSubtitleIndex(item, currentMediaSource.getMediaStreams()));
         }
         if (forcedSubtitleIndex != null) {
             internalOptions.setSubtitleStreamIndex(forcedSubtitleIndex);
         }
-        MediaSourceInfo currentMediaSource = getCurrentMediaSource();
-        if (forcedAudioLanguage != null) {
+        String forcedAudioLanguage = videoQueueManager.getValue().getAudioLanguage(item);
+        if (internalOptions.getAudioStreamIndex() == null && forcedAudioLanguage != null && currentMediaSource != null && currentMediaSource.getMediaStreams() != null) {
             // find the first audio stream with the requested language
             for (MediaStream stream : currentMediaSource.getMediaStreams()) {
                 if (stream.getType() == MediaStreamType.AUDIO && forcedAudioLanguage.equals(stream.getLanguage())) {
@@ -589,9 +598,9 @@ public class PlaybackController implements PlaybackControllerNotifiable {
                 @Override
                 public void onError(Exception exception) {
                     if (!isActive()) return;
-                    Timber.e(exception, "Unable to get stream info for internal player");
                     if (mVideoManager == null)
                         return;
+                    handlePlaybackInfoError(exception);
                 }
             });
         }
@@ -627,7 +636,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
         mCurrentOptions.setAudioStreamIndex(null); // reset audio stream index to allow auto selection on new item
 
-        mStartPosition = position;
+        // The position of live TV is the time since the start of the program, while the stream starts at the current time
+        mStartPosition = isLiveTv ? 0 : position;
         mCurrentStreamInfo = response;
         mCurrentOptions.setMediaSourceId(response.getMediaSource().getId());
 
@@ -643,26 +653,19 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             return;
         }
 
-        // get subtitle info - prefer saved language preference over server default
-        String lastSubtitleLanguage = videoQueueManager.getValue().getLastPlayedSubtitleLanguageIsoCode();
-        if (lastSubtitleLanguage != null) {
-            if (lastSubtitleLanguage.isEmpty()) {
-                // User explicitly disabled subtitles
-                mCurrentOptions.setSubtitleStreamIndex(null);
-            } else if (response.getMediaSource().getMediaStreams() != null) {
-                // Find subtitle stream matching saved language
-                Integer matchingIndex = null;
-                for (MediaStream stream : response.getMediaSource().getMediaStreams()) {
-                    if (stream.getType() == MediaStreamType.SUBTITLE && lastSubtitleLanguage.equals(stream.getLanguage())) {
-                        matchingIndex = stream.getIndex();
-                        break;
-                    }
-                }
-                mCurrentOptions.setSubtitleStreamIndex(matchingIndex);
+        // get subtitle info - prefer the requested stream, then the choice for this series and then the server default
+        if (mCurrentOptions.getSubtitleStreamIndex() == null) {
+            Integer defaultSubtitleIndex = response.getMediaSource().getDefaultSubtitleStreamIndex();
+            Integer chosenSubtitleIndex = videoQueueManager.getValue().findSubtitleIndex(item, response.getMediaSource().getMediaStreams());
+
+            if (burningSubs && chosenSubtitleIndex != null && !chosenSubtitleIndex.equals(defaultSubtitleIndex)) {
+                // The streams were not known when requesting the video, so the server is burning in the wrong subtitles
+                stop();
+                play(position, chosenSubtitleIndex);
+                return;
             }
-        } else {
-            // No saved preference, use server default
-            mCurrentOptions.setSubtitleStreamIndex(response.getMediaSource().getDefaultSubtitleStreamIndex());
+
+            mCurrentOptions.setSubtitleStreamIndex(chosenSubtitleIndex != null ? chosenSubtitleIndex : defaultSubtitleIndex);
         }
         setDefaultAudioIndex(response);
         Timber.i("default audio index set to %s remote default %s", mDefaultAudioIndex, response.getMediaSource().getDefaultAudioStreamIndex());
@@ -682,7 +685,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         if (mFragment != null) mFragment.updateDisplay();
 
         if (mVideoManager != null) {
-            mVideoManager.setMediaStreamInfo(api.getValue(), response);
+            mVideoManager.setSubtitleDelay(subtitleDelayStore.getValue().get(item.getId()));
+            mVideoManager.setMediaStreamInfo(api.getValue(), response, mStartPosition);
         }
 
         PlaybackControllerHelperKt.applyMediaSegments(this, item, () -> {
@@ -735,6 +739,24 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         return currIndex;
     }
 
+    /** Subtitles that are part of the video can't be delayed. */
+    public boolean canDelaySubtitles() {
+        return hasInitializedVideoManager() && !burningSubs && getSubtitleStreamIndex() != -1;
+    }
+
+    /** The subtitle delay in milliseconds, positive to show subtitles later. */
+    public int getSubtitleDelay() {
+        return hasInitializedVideoManager() ? mVideoManager.getSubtitleDelay() : 0;
+    }
+
+    public void setSubtitleDelay(int milliseconds) {
+        BaseItemDto item = getCurrentlyPlayingItem();
+        if (!hasInitializedVideoManager() || item == null) return;
+
+        mVideoManager.setSubtitleDelay(milliseconds);
+        subtitleDelayStore.getValue().set(item.getId(), mVideoManager.getSubtitleDelay());
+    }
+
     private Integer bestGuessAudioTrack(MediaSourceInfo info) {
         if (info == null)
             return null;
@@ -762,7 +784,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             } else {
                 if (videoFound
                     && track.getType() == MediaStreamType.AUDIO
-                    && (track.getLanguage() != null && track.getLanguage().equals(videoQueueManager.getValue().getLastPlayedAudioLanguageIsoCode()))
+                    && (track.getLanguage() != null && track.getLanguage().equals(videoQueueManager.getValue().getAudioLanguage(getCurrentlyPlayingItem())))
                 )
                     return track.getIndex();
             }
@@ -798,14 +820,12 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             return;
         }
 
-        String lastAudioIsoCode = videoQueueManager.getValue().getLastPlayedAudioLanguageIsoCode();
+        String lastAudioIsoCode = videoQueueManager.getValue().getAudioLanguage(getCurrentlyPlayingItem());
         String currentAudioIsoCode = currentMediaSource.getMediaStreams().get(index).getLanguage();
 
         if (currentAudioIsoCode != null
                 && (lastAudioIsoCode == null || !lastAudioIsoCode.equals(currentAudioIsoCode))) {
-            videoQueueManager.getValue().setLastPlayedAudioLanguageIsoCode(
-                    currentAudioIsoCode
-            );
+            videoQueueManager.getValue().setAudioLanguage(getCurrentlyPlayingItem(), currentAudioIsoCode);
         }
 
         int currAudioIndex = getAudioStreamIndex();
@@ -826,6 +846,15 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             mCurrentOptions.setMediaSourceId(currentMediaSource.getId());
             mCurrentOptions.setAudioStreamIndex(index);
         } else {
+            if (!isTranscoding()) {
+                if (!currentMediaSource.getSupportsTranscoding()) {
+                    Timber.w("Unable to switch to audio stream %s, not supported by the player and not allowed to transcode", index);
+                    return;
+                }
+                // The player can't select this track, using the same file again would end up here again
+                mCurrentOptions.setEnableDirectPlay(false);
+            }
+
             startSpinner();
             mCurrentOptions.setMediaSourceId(currentMediaSource.getId());
             mCurrentOptions.setAudioStreamIndex(index);
@@ -855,6 +884,13 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     }
 
+    /**
+     * Pause or resume playback, does nothing when that is already the case.
+     */
+    public void setPaused(boolean paused) {
+        if (paused == (mPlaybackState == PlaybackState.PLAYING)) playPause();
+    }
+
     public void playPause() {
         switch (mPlaybackState) {
             case PLAYING:
@@ -875,7 +911,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         if (mPlaybackState != PlaybackState.IDLE && mPlaybackState != PlaybackState.UNDEFINED) {
             mPlaybackState = PlaybackState.IDLE;
 
-            if (mVideoManager != null && mVideoManager.isPlaying()) mVideoManager.stopPlayback();
+            if (mVideoManager != null) mVideoManager.stopPlayback();
             if (getCurrentlyPlayingItem() != null && mCurrentStreamInfo != null) {
                 Long mbPos = mCurrentPosition * 10000;
                 reportingHelper.getValue().reportStopped(mFragment, getCurrentlyPlayingItem(), mCurrentStreamInfo, mbPos);
@@ -913,6 +949,9 @@ public class PlaybackController implements PlaybackControllerNotifiable {
     }
 
     private void clearPlaybackSessionOptions() {
+        // A skip that is still waiting must not be used for the next video
+        mHandler.removeCallbacks(skipRunnable);
+        currentSkipPos = 0;
         mDefaultAudioIndex = -1;
         mSeekPosition = -1;
         finishedInitialSeek = false;
@@ -1017,7 +1056,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
                     updateBurningSubs(response);
 
                     if (mVideoManager != null) {
-                        mVideoManager.setMediaStreamInfo(api.getValue(), response);
+                        // The stream itself starts at the requested position
+                        mVideoManager.setMediaStreamInfo(api.getValue(), response, 0);
                         mVideoManager.start();
                     }
                 }
@@ -1054,10 +1094,11 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     private long currentSkipPos = 0;
     private final Runnable skipRunnable = () -> {
-        if (!(isPlaying() || isPaused())) return; // in case we completed since this was requested
-
-        seek(currentSkipPos);
+        long position = currentSkipPos;
         currentSkipPos = 0;
+
+        // Don't use isPlaying() as that is false while buffering, stop() removes this callback when playback ended
+        if (mPlaybackState == PlaybackState.PLAYING || mPlaybackState == PlaybackState.PAUSED) seek(position);
     };
 
     private void skip(int msec) {
@@ -1222,6 +1263,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
 
     @Override
     public void onPrepared() {
+        if (mCurrentStreamInfo == null) return;
+
         if (mPlaybackState == PlaybackState.BUFFERING) {
             if (mFragment != null) {
                 mFragment.setFadingEnabled(true);
@@ -1290,7 +1333,8 @@ public class PlaybackController implements PlaybackControllerNotifiable {
         refreshCurrentPosition();
         if (isPlaying()) {
             if (!spinnerOff) {
-                if (mStartPosition > 0) {
+                // The player starts at the requested position, only seek when that did not work
+                if (mStartPosition - mVideoManager.getCurrentPosition() > START_POSITION_TOLERANCE) {
                     initialSeek(mStartPosition);
                     mStartPosition = 0;
                 } else {
