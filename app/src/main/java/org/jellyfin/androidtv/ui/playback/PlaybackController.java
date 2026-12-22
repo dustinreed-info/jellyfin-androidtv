@@ -539,7 +539,7 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             internalOptions.setSubtitleStreamIndex(forcedSubtitleIndex);
         }
         String forcedAudioLanguage = videoQueueManager.getValue().getAudioLanguage(item);
-        if (forcedAudioLanguage != null && currentMediaSource != null && currentMediaSource.getMediaStreams() != null) {
+        if (internalOptions.getAudioStreamIndex() == null && forcedAudioLanguage != null && currentMediaSource != null && currentMediaSource.getMediaStreams() != null) {
             // find the first audio stream with the requested language
             for (MediaStream stream : currentMediaSource.getMediaStreams()) {
                 if (stream.getType() == MediaStreamType.AUDIO && forcedAudioLanguage.equals(stream.getLanguage())) {
@@ -845,6 +845,15 @@ public class PlaybackController implements PlaybackControllerNotifiable {
             mCurrentOptions.setMediaSourceId(currentMediaSource.getId());
             mCurrentOptions.setAudioStreamIndex(index);
         } else {
+            if (!isTranscoding()) {
+                if (!currentMediaSource.getSupportsTranscoding()) {
+                    Timber.w("Unable to switch to audio stream %s, not supported by the player and not allowed to transcode", index);
+                    return;
+                }
+                // The player can't select this track, using the same file again would end up here again
+                mCurrentOptions.setEnableDirectPlay(false);
+            }
+
             startSpinner();
             mCurrentOptions.setMediaSourceId(currentMediaSource.getId());
             mCurrentOptions.setAudioStreamIndex(index);
