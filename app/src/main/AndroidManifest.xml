@@ -28,7 +28,12 @@
         android:name="android.hardware.microphone"
         android:required="false" />
 
+    <!-- Film colors for the lights, only granted when both apps are signed with the same key -->
+    <uses-permission android:name="info.dustinreed.ambilight.permission.SEND_VIDEO_ZONES" />
+
     <queries>
+        <package android:name="info.dustinreed.ambilight" />
+
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data

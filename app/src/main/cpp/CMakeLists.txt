@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(film_lights CXX)
+add_library(film_lights SHARED film_lights.cpp)
+target_link_libraries(film_lights android nativewindow)
+target_link_options(film_lights PRIVATE -Wl,-z,max-page-size=16384)

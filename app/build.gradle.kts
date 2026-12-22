@@ -7,6 +7,7 @@ plugins {
 
 android {
 	namespace = "org.jellyfin.androidtv"
+	ndkVersion = "27.2.12479018"
 
 	compileSdk {
 		fromVersionCatalog(libs.versions.android.compileSdk)
@@ -20,9 +21,15 @@ android {
 		applicationId = namespace
 		versionName = project.getVersionName()
 		versionCode = getVersionCode(versionName!!)
+
+		// The film lights library is only loaded on Android 14 and newer, but hardware buffers need API 26 to link
+		externalNativeBuild.cmake.arguments += "-DANDROID_PLATFORM=android-26"
 	}
 
+	externalNativeBuild.cmake.path = file("src/main/cpp/CMakeLists.txt")
+
 	buildFeatures {
+		aidl = true
 		buildConfig = true
 		viewBinding = true
 		compose = true

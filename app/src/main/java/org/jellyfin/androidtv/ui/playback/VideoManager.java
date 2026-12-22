@@ -8,8 +8,10 @@ import android.media.audiofx.DynamicsProcessing;
 import android.media.audiofx.DynamicsProcessing.Limiter;
 import android.media.audiofx.Equalizer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.util.TypedValue;
+import android.view.SurfaceView;
 import android.view.View;
 import android.widget.FrameLayout;
 
@@ -56,6 +58,7 @@ import org.jellyfin.sdk.api.client.ApiClient;
 import org.jellyfin.sdk.model.api.MediaStream;
 import org.jellyfin.sdk.model.api.MediaStreamType;
 import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod;
+import org.jellyfin.sdk.model.api.VideoRange;
 import org.koin.java.KoinJavaComponent;
 
 import java.util.ArrayList;
@@ -86,6 +89,7 @@ public class VideoManager {
     private PlaybackOverlayFragmentHelper _helper;
     public ExoPlayer mExoPlayer;
     private PlayerView mExoPlayerView;
+    @Nullable private FilmLights filmLights;
     private LetterboxSubtitleOverlay letterboxSubtitles;
     private View.OnLayoutChangeListener subtitleSafetyListener;
     private Handler mHandler = new Handler();
@@ -130,6 +134,9 @@ public class VideoManager {
 
         mExoPlayerView = view.findViewById(R.id.exoPlayerView);
         mExoPlayerView.setPlayer(mExoPlayer);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && mExoPlayerView.getVideoSurfaceView() instanceof SurfaceView) {
+            filmLights = FilmLights.create(activity, mExoPlayer, (SurfaceView) mExoPlayerView.getVideoSurfaceView());
+        }
         int strokeColor = userPreferences.get(UserPreferences.Companion.getSubtitleTextStrokeColor()).intValue();
         int textWeight = userPreferences.get(UserPreferences.Companion.getSubtitlesTextWeight());
         CaptionStyleCompat subtitleStyle = new CaptionStyleCompat(
@@ -457,6 +464,15 @@ public class VideoManager {
                     .setSubtitleConfigurations(subtitleConfigurations)
                     .build();
 
+            if (filmLights != null) {
+                MediaStream video = null;
+                for (MediaStream stream : streamInfo.getMediaSource().getMediaStreams()) {
+                    if (stream.getType() == MediaStreamType.VIDEO && video == null) video = stream;
+                }
+                boolean hdr = video != null && video.getVideoRange() == VideoRange.HDR && video.getWidth() != null && video.getHeight() != null;
+                filmLights.prepare(hdr, hdr ? video.getWidth() : 0, hdr ? video.getHeight() : 0);
+            }
+
             mExoPlayer.setMediaItem(mediaItem, startPosition > 0 ? startPosition : C.TIME_UNSET);
             mExoPlayer.prepare();
         } catch (IllegalStateException e) {
@@ -653,6 +669,10 @@ public class VideoManager {
         if (letterboxSubtitles != null) {
             letterboxSubtitles.release();
             letterboxSubtitles = null;
+        }
+        if (filmLights != null) {
+            filmLights.close();
+            filmLights = null;
         }
         if (mExoPlayer != null) {
             mExoPlayerView.setPlayer(null);
