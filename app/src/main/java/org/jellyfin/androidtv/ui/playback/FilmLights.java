@@ -160,11 +160,14 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         return next;
     }
 
-    /** The player's clock follows the sound, so it does not notice when the screen stops giving pictures back. */
+    /**
+     * The player's clock follows the sound, so it does not notice when the screen stops giving pictures back.
+     * No new pictures with free slots is normal, for example when the sound of a film is longer.
+     */
     private void watch() {
         if (reader == null) return;
         long now = SystemClock.elapsedRealtime();
-        if (!player.isPlaying()) arrivedAt = now;
+        if (!player.isPlaying() || !starved) arrivedAt = now;
         else if (now - arrivedAt > STUCK_MS) renew();
         if (reader != null) main.postDelayed(this::watch, WATCH_MS);
     }
