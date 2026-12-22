@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.view.Surface;
@@ -47,6 +48,9 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
     private static final long LEAD_MS = 10;
     private static final long REPEAT_MS = 150;
     private static final long REPORT_MS = 10_000;
+    private static final long WATCH_MS = 1000;
+    private static final long STUCK_MS = 2500;
+    private static final int MAX_RENEWALS = 3;
 
     private static native int copyRows(HardwareBuffer buffer, int[] offsets, int length, byte[] out);
 
@@ -55,12 +59,16 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
     private final SurfaceView view;
     private final HandlerThread showThread = new HandlerThread("FilmLightsShow", android.os.Process.THREAD_PRIORITY_DISPLAY);
     private final HandlerThread readThread = new HandlerThread("FilmLightsRead");
+    private final Handler main = new Handler(Looper.getMainLooper());
     private final Handler show;
     private final Handler read;
     private final AtomicBoolean reading = new AtomicBoolean();
     private final int[] colors = new int[HdrZones.COUNT];
     private volatile IPlayerZones output;
     private volatile ImageReader reader;
+    private volatile boolean starved;
+    private volatile long arrivedAt;
+    private int renewals;
     private HdrZones zones;
     private byte[] rows;
     private int filmWidth, filmHeight;
@@ -127,10 +135,8 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         }
         filmWidth = width;
         filmHeight = height;
-        ImageReader next = ImageReader.newInstance(width, height, ImageFormat.PRIVATE, MAX_IMAGES,
-                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_COMPOSER_OVERLAY);
-        next.setOnImageAvailableListener(this::receive, show);
-        reader = next;
+        renewals = 0;
+        ImageReader next = open();
         read.post(() -> {
             zones = new HdrZones(width, height);
             rows = new byte[zones.byteCount()];
@@ -140,13 +146,54 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         if (view.getHolder().getSurface().isValid()) attach(view.getWidth(), view.getHeight());
         player.setVideoSurface(next.getSurface());
         read.postDelayed(this::repeat, REPEAT_MS);
+        main.postDelayed(this::watch, WATCH_MS);
         Timber.i("Film lights on for %dx%d", width, height);
+    }
+
+    private ImageReader open() {
+        ImageReader next = ImageReader.newInstance(filmWidth, filmHeight, ImageFormat.PRIVATE, MAX_IMAGES,
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_COMPOSER_OVERLAY);
+        next.setOnImageAvailableListener(this::receive, show);
+        starved = false;
+        arrivedAt = SystemClock.elapsedRealtime();
+        reader = next;
+        return next;
+    }
+
+    /** The player's clock follows the sound, so it does not notice when the screen stops giving pictures back. */
+    private void watch() {
+        if (reader == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (!player.isPlaying()) arrivedAt = now;
+        else if (now - arrivedAt > STUCK_MS) renew();
+        if (reader != null) main.postDelayed(this::watch, WATCH_MS);
+    }
+
+    /** Restarts the decoder at the same position with new buffers. A film that keeps getting stuck goes on without lights. */
+    private void renew() {
+        ImageReader old = reader;
+        // Only a new decoder is sure to have free buffers. It also has to leave the old surface before that is closed.
+        player.stop();
+        if (++renewals > MAX_RENEWALS) {
+            Timber.w("The picture keeps getting stuck, showing the film without lights");
+            stop();
+        } else {
+            Timber.w("The picture was stuck, starting it again");
+            player.setVideoSurface(open().getSurface());
+            show.post(() -> {
+                detach();
+                old.close();
+            });
+            if (view.getHolder().getSurface().isValid()) attach(view.getWidth(), view.getHeight());
+        }
+        player.prepare();
     }
 
     private void stop() {
         ImageReader old = reader;
         if (old == null) return;
         reader = null;
+        main.removeCallbacksAndMessages(null);
         view.getHolder().removeCallback(this);
         player.setVideoSurfaceView(view);
         context.unbindService(this);
@@ -207,16 +254,42 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         source = null;
     }
 
-    /** Holds a picture until the moment the player chose for it. */
     private void receive(ImageReader from) {
-        Image image;
-        try {
-            image = from.acquireNextImage();
-        } catch (IllegalStateException error) {
-            late++;
-            return;
+        while (from == reader) {
+            Image image = acquire(from);
+            if (image == null) return;
+            arrivedAt = SystemClock.elapsedRealtime();
+            schedule(from, image);
         }
-        if (image == null) return;
+    }
+
+    /** Returns null when nothing is waiting or all pictures are in use. The next one given back then calls receive again. */
+    private Image acquire(ImageReader from) {
+        try {
+            return from.acquireNextImage();
+        } catch (IllegalStateException full) {
+            starved = true;
+        }
+        try {
+            // One may have come back before the flag was set.
+            Image image = from.acquireNextImage();
+            starved = false;
+            return image;
+        } catch (IllegalStateException full) {
+            return null;
+        }
+    }
+
+    /** Takes the pictures that had to wait, because the reader does not announce them a second time. */
+    private void resume(ImageReader from) {
+        if (starved && from == reader) show.post(() -> {
+            starved = false;
+            receive(from);
+        });
+    }
+
+    /** Holds a picture until the moment the player chose for it. */
+    private void schedule(ImageReader from, Image image) {
         long wait = (image.getTimestamp() - System.nanoTime()) / 1_000_000 - LEAD_MS;
         if (wait > 0 && wait < 1000) show.postDelayed(() -> present(from, image), wait);
         else {
@@ -229,6 +302,7 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         HardwareBuffer buffer = from == reader && layer != null ? image.getHardwareBuffer() : null;
         if (buffer == null) {
             image.close();
+            resume(from);
             return;
         }
         // The screen and the color reader both need the buffer. The last one gives it back to the decoder.
@@ -237,8 +311,11 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
             if (users.decrementAndGet() > 0) return;
             buffer.close();
             image.close();
+            resume(from);
         };
-        if (source == null) source = new Rect(0, 0, filmWidth, filmHeight);
+        // The server may send a smaller picture than the original file.
+        boolean original = buffer.getWidth() >= filmWidth && buffer.getHeight() >= filmHeight;
+        source = original ? new Rect(0, 0, filmWidth, filmHeight) : image.getCropRect();
         try (SurfaceControl.Transaction change = new SurfaceControl.Transaction()) {
             change.setBuffer(layer, buffer, null, fence -> {
                 fence.awaitForever();
@@ -250,7 +327,7 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
             change.apply();
         }
         shown++;
-        boolean readable = DataSpace.getTransfer(image.getDataSpace()) == DataSpace.TRANSFER_ST2084 && buffer.getWidth() > 1920;
+        boolean readable = DataSpace.getTransfer(image.getDataSpace()) == DataSpace.TRANSFER_ST2084 && original;
         if (!readable || !reading.compareAndSet(false, true) || !read.post(() -> {
             try {
                 colors(buffer);
