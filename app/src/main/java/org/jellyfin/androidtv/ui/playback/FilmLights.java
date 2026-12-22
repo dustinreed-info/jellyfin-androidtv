@@ -79,6 +79,7 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
     private volatile boolean starved;
     private volatile long arrivedAt;
     private int renewals;
+    private boolean bound;
     private FilmZones zones;
     private int zonesWidth, zonesHeight;
     private byte[] rows;
@@ -135,15 +136,8 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
     private void start(int width, int height) {
         if (reader != null && width == filmWidth && height == filmHeight) return;
         stop();
-        try {
-            if (!context.bindService(service(), this, Context.BIND_AUTO_CREATE)) {
-                context.unbindService(this);
-                return;
-            }
-        } catch (SecurityException error) {
-            Timber.w("The lights app does not trust this app");
-            return;
-        }
+        bind();
+        if (!bound) return;
         filmWidth = width;
         filmHeight = height;
         renewals = 0;
@@ -158,6 +152,21 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         read.postDelayed(this::repeat, REPEAT_MS);
         main.postDelayed(this::watch, WATCH_MS);
         Timber.i("Film lights on for %dx%d", width, height);
+    }
+
+    private void bind() {
+        try {
+            bound = context.bindService(service(), this, Context.BIND_AUTO_CREATE);
+            if (!bound) context.unbindService(this);
+        } catch (SecurityException error) {
+            Timber.w("The lights app does not trust this app");
+        }
+    }
+
+    private void unbind() {
+        if (bound) context.unbindService(this);
+        bound = false;
+        output = null;
     }
 
     private ImageReader open() {
@@ -176,6 +185,7 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
      */
     private void watch() {
         if (reader == null) return;
+        if (!bound) bind();
         long now = SystemClock.elapsedRealtime();
         if (!player.isPlaying() || !starved) arrivedAt = now;
         else if (now - arrivedAt > STUCK_MS) renew();
@@ -209,8 +219,7 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
         main.removeCallbacksAndMessages(null);
         view.getHolder().removeCallback(this);
         player.setVideoSurfaceView(view);
-        context.unbindService(this);
-        output = null;
+        unbind();
         show.post(() -> {
             detach();
             old.close();
@@ -226,6 +235,12 @@ final class FilmLights implements ServiceConnection, SurfaceHolder.Callback, Aut
     @Override
     public void onServiceDisconnected(ComponentName name) {
         output = null;
+    }
+
+    /** Android does not connect again after an update of the lights app. The next watch does. */
+    @Override
+    public void onBindingDied(ComponentName name) {
+        unbind();
     }
 
     @Override
