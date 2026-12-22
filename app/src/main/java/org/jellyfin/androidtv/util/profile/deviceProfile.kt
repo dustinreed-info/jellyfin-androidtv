@@ -126,6 +126,7 @@ fun createDeviceProfile(
 		userHEVCLevel = userPreferences[UserPreferences.userHEVCLevel].level,
 		forceEnabledHdr = userPreferences.getHdrRangeTypesFor(HdrOverrideMode.ENABLE),
 		forceDisabledHdr = userPreferences.getHdrRangeTypesFor(HdrOverrideMode.DISABLE),
+		fmp4TranscodingEnabled = userPreferences[UserPreferences.fmp4TranscodingEnabled],
 	)
 }
 
@@ -142,7 +143,8 @@ fun createDeviceProfile(
 	userAVCLevel: Int?,
 	userHEVCLevel: Int?,
 	forceEnabledHdr: Set<VideoRangeType>,
-	forceDisabledHdr: Set<VideoRangeType>
+	forceDisabledHdr: Set<VideoRangeType>,
+	fmp4TranscodingEnabled: Boolean,
 ) = buildDeviceProfile {
 	val allowedAudioCodecs = when {
 		downMixAudio -> downmixSupportedAudioCodecs
@@ -214,7 +216,7 @@ fun createDeviceProfile(
 		enableSubtitlesInManifest = true
 	}
 
-	transcodingProfile {
+	if (fmp4TranscodingEnabled) transcodingProfile {
 		type = DlnaProfileType.VIDEO
 		context = EncodingContext.STREAMING
 
@@ -555,8 +557,9 @@ fun createDeviceProfile(
 		}
 	}
 
-	// The player can't detect Dolby Vision in MPEG-TS, exclude it so the server prefers fMP4
-	if (VideoRangeType.DOVI in supportedRangeTypesHevc) codecProfile {
+	// The player can't detect Dolby Vision in MPEG-TS, exclude it so the server prefers fMP4. Without fMP4 there is nothing to prefer and
+	// the server would encode the video again, while most Dolby Vision video still plays as HDR10 from MPEG-TS
+	if (fmp4TranscodingEnabled && VideoRangeType.DOVI in supportedRangeTypesHevc) codecProfile {
 		type = CodecType.VIDEO
 		codec = Codec.Video.HEVC
 		container = Codec.Container.TS

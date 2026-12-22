@@ -34,6 +34,7 @@ class DeviceProfileRangeTypeTests : FunSpec({
 		hevcDolbyVision: Boolean,
 		forceEnabledHdr: Set<VideoRangeType> = emptySet(),
 		forceDisabledHdr: Set<VideoRangeType> = emptySet(),
+		fmp4TranscodingEnabled: Boolean = true,
 	): DeviceProfile {
 		val mediaTest = mockk<MediaCodecCapabilitiesTest>(relaxed = true) {
 			every { supportsHevc() } returns true
@@ -59,6 +60,7 @@ class DeviceProfileRangeTypeTests : FunSpec({
 			userHEVCLevel = null,
 			forceEnabledHdr = forceEnabledHdr,
 			forceDisabledHdr = forceDisabledHdr,
+			fmp4TranscodingEnabled = fmp4TranscodingEnabled,
 		)
 	}
 
@@ -105,6 +107,15 @@ class DeviceProfileRangeTypeTests : FunSpec({
 		rangeTypes shouldContain VideoRangeType.HDR10.serialName
 		rangeTypes shouldContain VideoRangeType.HDR10_PLUS.serialName
 		rangeTypes.filter { it.startsWith("DOVI") }.shouldBeEmpty()
+	}
+
+	test("Dolby Vision stays allowed in MPEG-TS when fMP4 is disabled") {
+		val profile = createProfile(hevcDolbyVision = true, fmp4TranscodingEnabled = false)
+
+		// Excluding it without an fMP4 alternative would make the server encode the video again
+		profile.rangeTypeProfiles(Codec.Video.HEVC, container = Codec.Container.TS).shouldBeEmpty()
+		profile.rangeTypeProfiles(Codec.Video.HEVC, container = null).single().rangeTypes() shouldContain VideoRangeType.DOVI.serialName
+		profile.transcodingProfiles.none { it.container == Codec.Container.MP4 } shouldBe true
 	}
 
 	test("HEVC range types exclude Dolby Vision without device support") {

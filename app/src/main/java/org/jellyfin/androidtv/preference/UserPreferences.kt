@@ -309,6 +309,14 @@ class UserPreferences(context: Context) : SharedPreferenceStore(
 		var subtitlesBurnDuringTranscode = booleanPreference("subtitles_burn_during_transcode", false)
 
 		/**
+		 * Allow fMP4 transcoding.
+		 *
+		 * Off by default because Media3 1.11 fails to parse fMP4 segments with negative decode timestamps, which the server often creates.
+		 * Fixed in Media3 1.12.
+		 */
+		var fmp4TranscodingEnabled = booleanPreference("fmp4_transcoding_enabled", false)
+
+		/**
 		 * Enable PGS subtitle direct-play.
 		 */
 		var pgsDirectPlay = booleanPreference("pgs_enabled", true)
