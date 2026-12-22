@@ -22,7 +22,10 @@ fun matchSubtitleTrack(streamLanguages: List<String?>, position: Int, trackLangu
 		val match = trackLanguages.withIndex().filter { normalizeLanguage(it.value) == wanted }.getOrNull(rank)
 		if (match != null) return match.index
 	}
-	return position.takeIf { it < trackLanguages.size }
+	// Never use a track in another language when the lists don't line up
+	return position.takeIf {
+		it < trackLanguages.size && (samePosition == null || streamLanguages.size == trackLanguages.size)
+	}
 }
 
 // ISO 639-2 bibliographic codes (common in Matroska) mapped to the terminology codes Locale reports.
@@ -34,8 +37,10 @@ private val bibliographicCodes = mapOf(
 
 /** Jellyfin reports "eng"/"ger", Media3 "en"/"de": compare both as ISO 639-2/T. */
 internal fun normalizeLanguage(language: String?): String? {
-	val code = language?.trim()?.substringBefore('-')?.lowercase(Locale.ROOT)
-		?.takeIf { it.isNotEmpty() && it != "und" } ?: return null
+	val parts = language?.trim()?.lowercase(Locale.ROOT)?.split('-') ?: return null
+	// Media3 adds the macrolanguage to some languages, like "hbs-hrv" for "hrv" and "no-nob" for "nob"
+	val code = (parts.getOrNull(1)?.takeIf { it.length == 3 && it.all(Char::isLetter) } ?: parts.first())
+		.takeIf { it.isNotEmpty() && it != "und" } ?: return null
 	bibliographicCodes[code]?.let { return it }
 	return try {
 		Locale(code).isO3Language.ifEmpty { code }

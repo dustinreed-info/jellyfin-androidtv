@@ -28,4 +28,16 @@ class SubtitleTrackMatchingTests : FunSpec({
 		matchSubtitleTrack(listOf("eng"), 3, listOf("en")).shouldBeNull()
 		matchSubtitleTrack(listOf("eng"), 0, emptyList()).shouldBeNull()
 	}
+
+	test("a track in another language is not used when the lists do not line up") {
+		matchSubtitleTrack(listOf("eng", "fre", "ger"), 1, listOf("en", "de")).shouldBeNull()
+	}
+
+	test("languages that Media3 reports with their macrolanguage are recognized") {
+		matchSubtitleTrack(listOf("eng", "hrv", "ind", "nob"), 1, listOf("hbs-hrv", "ms-ind", "no-nob")) shouldBe 0
+		matchSubtitleTrack(listOf("eng", "hrv", "ind", "nob"), 2, listOf("hbs-hrv", "ms-ind", "no-nob")) shouldBe 1
+		matchSubtitleTrack(listOf("eng", "hrv", "ind", "nob"), 3, listOf("hbs-hrv", "ms-ind", "no-nob")) shouldBe 2
+		matchSubtitleTrack(listOf("eng", "por"), 1, listOf("pt-BR")) shouldBe 0
+		matchSubtitleTrack(listOf("eng", "spa"), 1, listOf("es-419")) shouldBe 0
+	}
 })
