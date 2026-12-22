@@ -16,6 +16,7 @@ import org.jellyfin.androidtv.ui.navigation.Destinations
 import org.jellyfin.androidtv.ui.navigation.NavigationRepository
 import org.jellyfin.androidtv.util.TimeUtils
 import org.jellyfin.androidtv.util.apiclient.getSeriesOverview
+import org.jellyfin.androidtv.util.launchApiRequest
 import org.jellyfin.androidtv.util.popupMenu
 import org.jellyfin.androidtv.util.sdk.TrailerUtils.getExternalTrailerIntent
 import org.jellyfin.androidtv.util.sdk.compat.canResume
@@ -114,7 +115,7 @@ fun FullDetailsFragment.toggleFavorite() {
 	val itemMutationRepository by inject<ItemMutationRepository>()
 	val dataRefreshService by inject<DataRefreshService>()
 
-	lifecycleScope.launch {
+	launchApiRequest {
 		val userData = itemMutationRepository.setFavorite(
 			item = mBaseItem.id,
 			favorite = !(mBaseItem.userData?.isFavorite ?: false)
@@ -129,7 +130,7 @@ fun FullDetailsFragment.togglePlayed() {
 	val itemMutationRepository by inject<ItemMutationRepository>()
 	val dataRefreshService by inject<DataRefreshService>()
 
-	lifecycleScope.launch {
+	launchApiRequest {
 		val userData = itemMutationRepository.setPlayed(
 			item = mBaseItem.id,
 			played = !(mBaseItem.userData?.played ?: false)
@@ -209,7 +210,7 @@ fun FullDetailsFragment.populatePreviousButton() {
 
 	val api by inject<ApiClient>()
 
-	lifecycleScope.launch {
+	launchApiRequest(showMessage = false) {
 		val siblings = withContext(Dispatchers.IO) {
 			api.tvShowsApi.getEpisodes(
 				seriesId = requireNotNull(mBaseItem.seriesId),
