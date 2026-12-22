@@ -4,6 +4,7 @@ import static org.koin.java.KoinJavaComponent.inject;
 
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -95,6 +96,9 @@ public class EnhancedBrowseFragment extends Fragment implements RowLoader, View.
     protected MutableObjectAdapter<Row> mRowsAdapter;
     protected ArrayList<BrowseRowDef> mRows = new ArrayList<>();
     protected CardPresenter mCardPresenter;
+    private static final long VIEW_SELECT_UPDATE_DELAY = 250;
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+
     protected BaseRowItem mCurrentItem;
     protected ListRow mCurrentRow;
 
@@ -152,6 +156,7 @@ public class EnhancedBrowseFragment extends Fragment implements RowLoader, View.
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        mHandler.removeCallbacks(mDelayedSetItem);
         mClickedListener.removeListeners();
         mSelectedListener.removeListeners();
     }
@@ -456,10 +461,22 @@ public class EnhancedBrowseFragment extends Fragment implements RowLoader, View.
         }
     }
 
+    private final Runnable mDelayedSetItem = () -> {
+        if (mCurrentItem == null || getContext() == null) return;
+
+        String summary = mCurrentItem.getSummary(requireContext());
+        if (summary != null) mSummary.setText(markdownRenderer.getValue().toMarkdownSpanned(summary));
+
+        mInfoRow.removeAllViews();
+        InfoLayoutHelper.addInfoRow(requireContext(), mCurrentItem.getBaseItem(), mInfoRow, true);
+    };
+
     private final class ItemViewSelectedListener implements OnItemViewSelectedListener {
         @Override
         public void onItemSelected(Presenter.ViewHolder itemViewHolder, Object item,
                                    RowPresenter.ViewHolder rowViewHolder, Row row) {
+            mHandler.removeCallbacks(mDelayedSetItem);
+
             if (!(item instanceof BaseRowItem)) {
                 mTitle.setText(mFolder != null ? mFolder.getName() : "");
                 mInfoRow.removeAllViews();
@@ -478,13 +495,10 @@ public class EnhancedBrowseFragment extends Fragment implements RowLoader, View.
             mInfoRow.removeAllViews();
 
             mTitle.setText(rowItem.getName(requireContext()));
+            mSummary.setText(null);
 
-            String summary = rowItem.getSummary(requireContext());
-            if (summary != null)
-                mSummary.setText(markdownRenderer.getValue().toMarkdownSpanned(summary));
-            else mSummary.setText(null);
-
-            InfoLayoutHelper.addInfoRow(requireContext(), rowItem.getBaseItem(), mInfoRow, true);
+            // Creating the info takes too long to do for every item while scrolling
+            mHandler.postDelayed(mDelayedSetItem, VIEW_SELECT_UPDATE_DELAY);
 
             ItemRowAdapter adapter = (ItemRowAdapter) ((ListRow) row).getAdapter();
             adapter.loadMoreItemsIfNeeded(adapter.indexOf(rowItem));
