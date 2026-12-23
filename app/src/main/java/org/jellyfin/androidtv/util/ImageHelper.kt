@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.annotation.AnyRes
 import org.jellyfin.androidtv.util.apiclient.albumPrimaryImage
+import org.jellyfin.androidtv.util.apiclient.fallbackImage
 import org.jellyfin.androidtv.util.apiclient.getUrl
 import org.jellyfin.androidtv.util.apiclient.itemImages
 import org.jellyfin.androidtv.util.apiclient.parentImages
@@ -35,6 +36,11 @@ class ImageHelper(
 		val primaryAspectRatio = item.primaryImageAspectRatio;
 		if (item.type == BaseItemKind.EPISODE) {
 			if (primaryAspectRatio != null) return primaryAspectRatio
+			if (item.itemImages[ImageType.PRIMARY] == null) when (item.fallbackImage?.type) {
+				null -> Unit
+				ImageType.PRIMARY -> return ASPECT_RATIO_2_3
+				else -> return ASPECT_RATIO_16_9
+			}
 			if (item.parentThumbItemId != null || item.seriesThumbImageTag != null) return ASPECT_RATIO_16_9
 		}
 
@@ -60,7 +66,7 @@ class ImageHelper(
 			item.type == BaseItemKind.PROGRAM && item.imageTags?.containsKey(ImageType.THUMB) == true -> item.itemImages[ImageType.THUMB]
 			item.type == BaseItemKind.AUDIO -> item.albumPrimaryImage
 			else -> null
-		} ?: item.itemImages[ImageType.PRIMARY]
+		} ?: item.itemImages[ImageType.PRIMARY] ?: item.fallbackImage.takeIf { item.type == BaseItemKind.EPISODE }
 
 		return image?.getUrl(
 			api = api,

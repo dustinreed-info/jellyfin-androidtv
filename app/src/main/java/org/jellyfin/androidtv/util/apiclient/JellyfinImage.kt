@@ -3,6 +3,7 @@ package org.jellyfin.androidtv.util.apiclient
 import org.jellyfin.sdk.api.client.ApiClient
 import org.jellyfin.sdk.api.client.extensions.imageApi
 import org.jellyfin.sdk.model.api.BaseItemDto
+import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.BaseItemPerson
 import org.jellyfin.sdk.model.api.ImageType
 import org.jellyfin.sdk.model.api.UserDto
@@ -187,11 +188,31 @@ val BaseItemDto.seriesThumbImage
 				source = JellyfinImageSource.SERIES,
 				type = ImageType.THUMB,
 				tag = seriesThumbImageTag,
-				blurHash = imageBlurHashes?.get(ImageType.PRIMARY)?.get(seriesThumbImageTag),
+				blurHash = imageBlurHashes?.get(ImageType.THUMB)?.get(seriesThumbImageTag),
 				aspectRatio = null,
 				index = null,
 			)
 		}
+	}
+
+/**
+ * Artwork to show when the item doesn't have a primary image. This is common for new or unrecognized episodes. Wide images are preferred
+ * because episodes use wide cards.
+ */
+val BaseItemDto.fallbackImage
+	get() = when (type) {
+		BaseItemKind.EPISODE -> itemImages[ImageType.THUMB]
+			?: parentImages[ImageType.THUMB]
+			?: seriesThumbImage
+			?: itemBackdropImages.firstOrNull()
+			?: parentBackdropImages.firstOrNull()
+			?: seriesPrimaryImage
+
+		BaseItemKind.MOVIE,
+		BaseItemKind.VIDEO -> itemImages[ImageType.THUMB]
+			?: itemBackdropImages.firstOrNull()
+
+		else -> null
 	}
 
 val BaseItemDto.chapterImages
